@@ -1,0 +1,14 @@
+*
+!*/
+
+# Allowed Files
+!.gitignore
+!Config-Panel.md
+!Contributor-Guide.md
+!Home.md
+!Log-Panel.md
+!Reference.md
+!Stats-Panel.md
+
+# Allowed dirs
+!images/**

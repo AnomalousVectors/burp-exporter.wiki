@@ -1,0 +1,404 @@
+Deep detail that does **not** map 1:1 to a single Config, Log, or Stats control. Per-control detail: UI tooltips. Tab-specific technical depth: [Config Panel](Config-Panel), [Log Panel](Log-Panel), [Stats Panel](Stats-Panel).
+
+## On this page
+
+- **Data Integrity** - raw vs derived, OpenSearch write triage, agent HTTP layout, query cookbook; capacity / Failures accounting cross-links
+- **Parameter integrity messages** - DEBUG log catalog and wiki anchors (Log + Stats cross-surface)
+- **Export efficiency** - cross-cutting outcomes; implementation in Contributor Guide
+- **Troubleshooting** - symptom routing to Config, Log, Stats, OpenSearch wiki
+
+**Panel technical detail:** [Config Panel](Config-Panel) | [Log Panel](Log-Panel) | [Stats Panel](Stats-Panel)
+
+**Example placeholders:** URLs use `opensearch.url`. Index names use **`INDEX_BASE_NAME`** (default **`tool-burp`**).
+
+## Related documentation
+
+| Step | Where |
+| ---- | ----- |
+| First run | [Home - Quick Start](Home#quick-start) |
+| Config, destinations, indexes, file re-import | [Config Panel](Config-Panel) |
+| Log lines, retries, ingestion errors | [Log Panel](Log-Panel) |
+| Counts, Overview / Traffic Spill, Database Capacity, stats_snapshot, memory | [Stats Panel](Stats-Panel) |
+| Local OpenSearch + Dashboards | [OpenSearch wiki - Home](https://github.com/AnomalousVectors/opensearch/wiki) |
+| Build and internals | [Contributor Guide](Contributor-Guide) |
+| Cross-panel integrity and queries | This page |
+
+**OpenSearch API:** [Bulk API](https://docs.opensearch.org/latest/api-reference/document-apis/bulk/) | [Bulk streaming](https://docs.opensearch.org/latest/api-reference/document-apis/bulk-streaming/) | [Java client bulk guide](https://github.com/opensearch-project/opensearch-java/blob/main/guides/bulk.md)
+
+## Data Integrity
+
+Use this section to answer the first question a Burp user has when an integrity log appears: **was raw data lost?** For Parameter Integrity entries, the normal answer is **no**: raw request/response evidence is preserved, and the exporter adjusted derived helper fields such as `request.parameters` to avoid indexing junk or misleading data. OpenSearch write/retry/drop entries are different; those can mean indexed documents are missing or delayed.
+
+#### Overview
+
+- Raw HTTP evidence is the primary fidelity guarantee. `request.body.b64`, `response.body.b64`, body length fields, WebSocket payload bytes, and original request/response structures preserve captured evidence even when derived search helpers are capped, skipped, corrected, or supplemented.
+- Derived fields such as `request.parameters`, `request.body.text`, `response.body.text`, `request.path.query`, `burp.repeater.*`, and exporter stats are convenience/search/analysis surfaces. They can be intentionally absent, capped, null, or best-effort without implying raw evidence was lost.
+- Most high-cardinality or odd BODY-parameter signals in web app pentests come from fuzzing, analytics, stats, tracking, generated fields, compressed bodies, or intentionally noisy endpoints. Treat them as derived-field hygiene unless the host/endpoint and helper field matter to the test objective.
+- Exporter `stats_snapshot` data, LogPanel summaries, session stop Stats JSON, and `parameter_integrity_detail` documents are validation surfaces. LogPanel gives the bottom line and exact wiki anchor; OpenSearch drill-down is optional and useful only when the affected derived data may matter.
+
+#### Raw Evidence vs Derived Fields
+
+Use this distinction so logs that affect only a derived field are not mistaken for raw evidence loss:
+
+- **Raw evidence:** `body.b64` and `body.length` preserve the captured wire bytes. For compressed HTTP bodies, `body.b64` stays the wire payload; optional `body.text` is the agent-readable decoded/decompressed view when the exporter can safely derive one.
+- **Derived text:** `body.text` is searchable and useful for LLM/agent workflows, but it is conditional. A missing `body.text` usually means the body was binary, unsupported, too risky to decode, or intentionally insight-gated.
+- **Derived parameters:** `request.parameters` is a search helper built from Montoya parameter APIs plus exporter safeguards. It may be capped, supplemented, or intentionally incomplete while raw body bytes remain complete.
+- **Best-effort metadata:** Repeater tab/group fields and some timing fields depend on Montoya/Swing surfaces. Null can mean "not safely attributable," not "export failed."
+- **Export Stats:** exporter `stats_snapshot` and `parameter_integrity_detail` documents explain what happened during export; they are not application traffic evidence.
+
+#### Logging
+
+Parameter integrity and related Log panel messages: [Parameter integrity messages](#parameter-integrity-messages).
+
+Burp-first triage:
+
+1. Is the host/endpoint in scope?
+2. Does the test depend on `request.parameters`, URL/query helpers, or another derived helper field?
+3. If no, stop; no OpenSearch query is needed.
+4. If yes, check the Stats row and the exact wiki anchor from the log line.
+5. Use OpenSearch drill-down only when the expected derived data may affect a finding or validation set.
+
+Severity policy: DEBUG for routine derived-field hygiene; WARN/ERROR when action may be needed. Full message catalog: [Parameter integrity messages](#parameter-integrity-messages).
+##### OpenSearch write may be missing or delayed
+
+These entries affect whether documents reached OpenSearch or whether exact-search helper fields are less complete.
+
+###### permanent_drops
+
+**Definition:** OpenSearch rejected a document in a way that retrying will not fix under the current mapping/data shape.
+
+**Impact:** OpenSearch may be missing documents. Non-zero permanent drops are actionable. file export may still have written the document if file sinks are enabled, but OpenSearch is missing the rejected document.
+
+**Example:** retry coordinator logs include `[PERMANENT]`, and Stats rows show non-zero `Permanent Drops`.
+
+**When to investigate:** investigate any non-zero permanent drop count.
+
+**How to validate:** grep exporter logs for `[PERMANENT]`, check Stats `Permanent Drops`, and inspect `event.data.indexes.<index>.permanent_drops` in exporter `stats_snapshot` docs.
+
+**Expected benign cases:** none for release-quality runs. Test runs that intentionally push malformed docs should clean up and document the reason.
+
+###### retry_queue_growth
+
+**Definition:** OpenSearch writes are queued for retry because a push failed or the destination is temporarily unavailable.
+
+**Impact:** OpenSearch may be behind. Queued docs are not fully indexed until retry pressure drains. pending OpenSearch docs may lag behind file output and Stats exported counters.
+
+**Example:** Stats rows `Queue Depth` and `Oldest Queued Age` grow while `Consecutive Failures` remains non-zero or last success is stale.
+
+**When to investigate:** investigate if age grows continuously, one index stalls while others drain, or Stop does not flush the queue.
+
+**How to validate:** use Stats `Queue Depth`, `Oldest Queued Age`, `Consecutive Failures`, and per-index retry/drop rows. Check OpenSearch connectivity and credentials.
+
+**Expected benign cases:** short cluster outages, TLS handshake hiccups, temporary `429`/`502`/`503`/`504` / timeout-style capacity pressure (soft outage + shared cooldown), or Stop waiting for in-flight pushes. **Failures** can rise and later match **Recovered Failures** without document loss when the retry drain succeeds.
+
+###### immense_term_rejected
+
+**Definition:** Lucene rejects a `keyword` value longer than 32,766 UTF-8 bytes if the mapping does not guard it.
+
+**Impact:** Raw `_source` can preserve the value, but exact keyword search/aggregation/sort may miss over-long values. current mappings set `ignore_above: 8191` on keyword fields so oversized values stay in `_source` and are skipped only from the keyword inverted index.
+
+**Example:** OpenSearch returns `Document contains at least one immense term`.
+
+**When this matters:** review if the error appears in logs or if exact-match queries miss very long values.
+
+**How to validate if it matters:** search exporter logs for `immense term`; check whether the failed field is a very long keyword helper. After an extension upgrade, delete stale indexes and **Start** again if schema errors persist.
+
+**Common benign causes:** very long headers, URLs, cookies, payload-derived strings, or evidence blobs that should be read from `_source` instead of keyword fields.
+
+###### nested_document_limit_exceeded
+
+**Definition:** OpenSearch's default nested-object limit is 10,000 nested children per document; huge parameter/header/cookie arrays can exceed it.
+
+**Impact:** OpenSearch may be missing the affected document. This is a write-blocking integrity problem if it appears. the affected OpenSearch document is rejected unless the exporter caps/filtering prevented the oversized nested arrays first.
+
+**Example:** OpenSearch returns `nested documents has exceeded`.
+
+**When to investigate:** investigate any occurrence. Current caps and synthetic BODY filtering are designed to prevent this without raising the mapping limit.
+
+**How to validate:** search logs for `nested documents has exceeded`, check permanent drops, and review Parameter Integrity caps/drops.
+
+**Expected benign cases:** none in normal operation.
+
+##### Count and reconciliation logs
+
+Stop reconciliation lines (`[Stats] Session stop`, final stats push): [Stats Panel — Stop reconciliation](Stats-Panel#stop-reconciliation-log-panel-lines). Compare with OpenSearch validation below.
+
+##### Viewing limitations
+
+###### discover_large_body_highlighting_failures
+
+**Definition:** Dashboards/Kibana Discover can fail to render large evidence bodies even though OpenSearch stored the document.
+
+**Impact:** This is a viewer limitation, not an exporter write failure. writes, `_doc` fetches, non-highlight `_search`, reindex, snapshot/restore, and embedding pipelines that read `_source` are unaffected.
+
+**Example:** `search_phase_execution_exception -> parse_exception -> stream_constraints_exception` with a 50,000,000-character string ceiling.
+
+**When this matters:** review if analysts rely on Discover preview/highlighting for large bodies or findings with many nested evidence pairs.
+
+**How to validate if it matters:** fetch by `_id` or run `_search` without highlighting. In Dashboards/Kibana, set `doc_table:highlight` to `false`; for backend parsing limits, raise `opensearch.json.max_string_length` (or Elasticsearch equivalent) and restart the backend.
+
+**Common benign causes:** large request/response bodies, large findings evidence arrays, and wildcard highlighting on body fields.
+
+#### Canonical HTTP document layout for agents
+
+The Traffic index, Sitemap HTTP documents, Findings `requests_responses`, and Findings Collaborator HTTP sub-documents now share the same agent-oriented HTTP shape:
+
+- `request.url` is an object: `raw`, `text`, `scheme`, `host`, `port`, `path`, `query`, and `fragment`. Use `request.url.raw` (or `requests_responses.request.url.raw` inside Findings) for exact URL filters. Use `request.url.text` for full-text URL search, including long or fuzzed query strings.
+- `request.headers` and `response.headers` are ordered nested lists. Each row has `name`, `raw`, `value`, and `ordinal`. `name` is normalized for grouping; `raw` preserves the original header name casing Burp exposed. Duplicate headers stay as separate rows instead of dynamic fields.
+- `request.cookies` is an ordered nested list parsed from Cookie headers: `name`, `value`, `raw`, and `ordinal`.
+- `response.cookies` is an ordered nested list parsed from Set-Cookie headers when available, including `domain`, `path`, `expires`, `max_age`, `secure`, `http_only`, `same_site`, `partitioned`, `raw`, and `ordinal`. The `raw` Set-Cookie line remains the authoritative evidence when attributes are malformed or unusual. `expires` and `max_age` are typed helpers for date/range queries: recognized Expires forms may be normalized to ISO for indexing, while `max_age` remains the observed seconds string in `_source` and indexes as a long when parseable.
+- `request.parameters` remains the parameter list for URL/BODY/JSON/XML-style parameters. COOKIE rows are intentionally excluded and live under `request.cookies`.
+- `request.content_type` is a derived/declared content-type object, not a header entry. It includes raw header value, parsed media type, charset, Burp-declared value/enum, and exporter inference.
+- `response.mime_type` is a MIME/content-type object with raw Content-Type, parsed media type, charset, Burp MIME, stated MIME, and body-inferred MIME.
+- `response.header_attributes.date` is a typed helper for the standard response `Date` header. The raw header row remains in `response.headers`; common HTTP date strings are indexed as dates, while malformed dates are preserved in `_source` and skipped from the date index instead of rejecting the document.
+- Removed dynamic HTTP header fields include `request.header.<name>` and `response.header.<name>`. Use nested header rows instead.
+
+#### Field Selection and Partial Export
+
+- The Fields panel controls document `_source`, not the search database mapping. Unchecked optional leaves are stripped before database/file export; required fields remain.
+- Partial-field exports remain valid sparse documents. Downstream agents should treat optional fields as nullable/absent, especially large bodies, headers, cookies, Repeater metadata, and derived text fields.
+- Disabling a field can reduce storage/bandwidth but can also remove inputs an agent expected. Check the active field selection before treating absent optional fields as evidence that Burp did not capture something.
+- Re-imported file output uses the same field filter that OpenSearch export used during the original run.
+
+#### Mapping and Field Guarantees
+
+- Indexes are created on **Start** with **fixed, bundled mappings** (not user-editable). Mapping JSON under `src/main/resources/opensearch/mappings/` is applied at index creation only.
+- Document shape is built in Java. The mapping describes what OpenSearch can index; it does not decide which fields producers emit.
+- The **Fields** panel controls document `_source` only. Unchecked optional leaves are stripped before export; the index schema is unchanged.
+- Required metadata fields (`meta.schema_version`, `meta.extension_version`, `meta.indexed_at`) are always present on exported documents.
+- `body.b64` and body length fields are always evidence-preserving on exported documents.
+- **Upgrade / schema mismatch:** If indexes predate an extension upgrade, delete affected indexes and **Start** again so current bundled mappings apply (for example two-layer `body.b64` + optional `body.text`).
+
+#### Malformed typed helpers
+
+Some traffic-controlled fields are useful as typed OpenSearch helpers, but Burp traffic can still contain fuzzed or malformed values. These helpers use `ignore_malformed: true` where OpenSearch supports it, including `request.url.port`, `response.status.code`, `response.header_attributes.date`, `response.cookies.expires`, and `response.cookies.max_age`. Date helpers accept common HTTP/cookie date strings such as `Fri, 27 Feb 2026 04:49:21 GMT`, `Mon, 6 Apr 2026 14:59:38 GMT`, `Mon, 05-Oct-26 17:18:25 GMT`, `Sun, 13-Sep-2026 05:22:25 GMT`, `Fri, 05-Feb-2027 20:32:14 GMT+0000`, and `05 Feb 2028 20:32:01 Z`. Browser-style cookie dates such as `Fri Sep 18 2026 01:39:10 GMT+0000 (Coordinated Universal Time)` are normalized into the typed helper while the original Set-Cookie line stays in `response.cookies.raw`.
+
+When OpenSearch cannot parse one of those helper values, it indexes the rest of the document, keeps the original value in `_source`, and records the skipped helper in `_ignored`. This preserves the exporter's evidence-transport role: raw rows such as `response.headers` and `response.cookies.raw` remain available, while typed helper queries simply exclude malformed values.
+
+Use `_ignored` when investigating whether malformed helper values affected a query. OpenSearch 3.6 supports `exists` and exact `term` queries on `_ignored`, but not `terms` aggregations on that metadata field.
+
+```json
+{
+  "query": {
+    "term": {
+      "_ignored": "response.cookies.expires"
+    }
+  }
+}
+```
+
+For a broad check that any helper was ignored, use:
+
+```json
+{
+  "query": {
+    "exists": {
+      "field": "_ignored"
+    }
+  }
+}
+```
+
+
+
+#### Document Identity, Dedupe, and Re-import
+
+##### Document identity (`meta` and OpenSearch `_id`)
+
+- **`meta` in `_source`:** Every exported document includes `meta.schema_version`, `meta.extension_version`, and `meta.indexed_at` (from [`ExportMetaFields`](https://github.com/AnomalousVectors/burp-exporter/blob/master/src/main/java/ai/anomalousvectors/tools/burp/sinks/ExportMetaFields.java)). There is **no** `meta.export_id` or `meta.identity_key`.
+- **OpenSearch `_id`:** The exporter does not set `_id` on bulk or single-doc index operations. OpenSearch assigns `_id` on each index.
+- **Bulk NDJSON files:** Each document is two lines: bulk action `{"index":{}}` (no `_id`) plus the JSON body-the same shape as live OpenSearch export ([`ExportLineCodec`](https://github.com/AnomalousVectors/burp-exporter/blob/master/src/main/java/ai/anomalousvectors/tools/burp/utils/export/ExportLineCodec.java)).
+
+##### Deduplication policy (current)
+
+| Mechanism | Scope | Purpose |
+| --------- | ----- | ------- |
+| **None (OpenSearch / file cross-run)** | Re-export, re-import, sitemap/findings 30s polls | Each index attempt creates a new document (or file line). Dedupe downstream in analytics if needed. |
+| **Repeater Tabs `captureKey` / fingerprint** | Single export run only | Suppress duplicate startup tab captures when hooks or Swing walks observe the same tab again. Not an OpenSearch upsert key. |
+| **Findings / Sitemap periodic seen keys** | Single export run only | 30 s polls skip rows already exported this session (PeriodicExportSeenKeys + SnapshotExportFingerprints). Finding keys include a SHA-256 digest of issue detail so distinct issues that share type/name/base URL are not collapsed. Not an OpenSearch upsert key. |
+| **Proxy WebSocket live poll cursor** | Single export run only | 10 s poll exports only frames after the cursor in `webSocketHistory()`. |
+
+Stats **Exported** / **Written** counter semantics and `_count` reconciliation: [Stats Panel - Export accounting](Stats-Panel#export-accounting-and-diff-validation) (**Stats counters** subsection).
+#### Query Cookbook
+
+Parameter Integrity category by phase (Lucene search string):
+
+```text
+event.type:parameter_integrity_detail AND event.data.category:misgate_binary AND event.data.phase:startup_backlog
+```
+
+Derived-field categories that may matter for scoped endpoints (Lucene search string):
+
+```text
+event.type:parameter_integrity_detail AND event.data.category:(body_params_truncated OR url_params_truncated OR misgate_binary OR wire_dropped OR supplemental_rejected_non_form)
+```
+
+Correction categories (Lucene search string):
+
+```text
+event.type:parameter_integrity_detail AND event.data.category:(wire_replaced OR supplemental_added OR skip_path_rescued)
+```
+
+Final stats snapshots (Lucene search string):
+
+```text
+event.type:stats_snapshot AND event.data.export.running:false
+```
+
+Compact _search API form for one category:
+
+```bash
+curl -sk -u admin:admin "https://opensearch.url:9200/INDEX_BASE_NAME-exporter/_search?q=event.type:parameter_integrity_detail%20AND%20event.data.category:misgate_binary"
+```
+
+Traffic count check:
+
+```bash
+curl -sk -u admin:admin "https://opensearch.url:9200/INDEX_BASE_NAME-traffic/_count"
+```
+
+## Parameter integrity messages
+
+In-app **Stats** Parameter Integrity tooltips and DEBUG `[ParameterIntegrity]` log lines point at anchors on this page (Log lines show `Wiki: Reference#…`).
+
+| Category anchor | Typical Stats row |
+| --------------- | ----------------- |
+| [misgate_binary](Reference#misgate_binary) | Mis-gate Suspects |
+| [skip_path_rescued](Reference#skip_path_rescued) | Skip-path Rescued |
+| [wire_replaced](Reference#wire_replaced) | Wire BODY Replaced |
+| [supplemental_added](Reference#supplemental_added) | Supplemental BODY Used |
+| [supplemental_rejected_non_form](Reference#supplemental_rejected_non_form) | Supplemental Rejected (non-form) |
+| [wire_dropped](Reference#wire_dropped) | Wire BODY Dropped (entries) |
+| [body_params_truncated](Reference#body_params_truncated) | BODY cap (pairs with Wire BODY Dropped) |
+| [compressed_wire_body_params](Reference#compressed_wire_body_params) | Rollup for wire replace / drop / supplement family |
+
+Integrity-related LogPanel lines are intentionally concise. They should answer the bottom line first, include an exact wiki anchor, and mention OpenSearch drill-down only when the affected endpoint or derived field matters.
+
+Burp-first triage:
+
+1. Is the host/endpoint in scope?
+2. Does the test depend on `request.parameters`, URL/query helpers, or another derived helper field?
+3. If no, stop; no OpenSearch query is needed.
+4. If yes, check the Stats row and the exact wiki anchor from the log line.
+5. Use OpenSearch drill-down only when the expected derived data may affect a finding or validation set.
+
+Severity policy:
+
+- DEBUG covers common derived-field hygiene, routine corrections, and optional drill-down pointers. Keep a single issue family at one LogPanel level so level filtering does not split the summary from its category details.
+- WARN is reserved for unexpected live events or integrity failures that may deserve attention in the current Burp session.
+- Strong investigation language is reserved for OpenSearch write integrity issues where indexed documents may be missing or delayed.
+
+`parameter_integrity_detail` documents use `event.type=parameter_integrity_detail` with `event.level=DEBUG` and include `event.data.category`, `event.data.phase`, `event.data.doc_count`, `event.data.unique_url_count`, `event.data.sample_urls`, `event.data.impact`, and Lucene query hints. Categories with useful full URL review also include chunked `event.data.urls` lists (`chunk` / `chunk_count`). `supplemental_added` records representative sample URLs only because the full list is usually not useful for manual validation.
+
+Use Lucene in OpenSearch Dashboards for consistency with API query-string searches. Use `_search` only when the wiki/Stats answer is not enough and the derived field matters.
+
+#### Derived-field limitations / review when relevant
+
+These entries say the exporter preserved raw evidence while adjusting a derived helper field. They usually do not require action during a Burp workflow.
+
+##### body_params_truncated
+
+**Definition:** more than 1,000 BODY parameters; first 1,000 kept in `request.parameters`.
+**Impact:** No raw loss; wire body and `body.text` when present stay complete.
+**When it matters:** in-scope endpoints where parameter count or names after the cap matter.
+**Validate:** `event.type:parameter_integrity_detail AND event.data.category:body_params_truncated` | Stats: BODY cap rows | Detail: `event.data.urls`
+
+##### url_params_truncated
+
+**Definition:** more than 1,000 URL parameters; path/query helpers rebuilt from retained set.
+**Impact:** No body loss; URL/query helpers capped.
+**When it matters:** signed URLs, gateway behavior, or query-completeness tests.
+**Validate:** `event.type:parameter_integrity_detail AND event.data.category:url_params_truncated` | Stats: URL cap rows
+
+##### misgate_binary
+
+**Definition:** declared form/multipart but logical body sniffed binary; BODY enumeration skipped.
+**Impact:** No raw loss; `request.parameters` BODY rows may be absent by design.
+**When it matters:** in-scope hosts that should contain real form fields.
+**Validate:** `event.type:parameter_integrity_detail AND event.data.category:misgate_binary` | Stats: **Mis-gate Suspects**
+
+##### wire_dropped
+
+**Definition:** suspect Burp-derived BODY rows removed after wire vs logical comparison.
+**Impact:** No raw loss; dropped entries removed from `request.parameters`.
+**When it matters:** compressed forms where BODY parameter search helpers matter.
+**Validate:** `event.type:parameter_integrity_detail AND event.data.category:wire_dropped` | Stats: **Wire BODY Dropped (entries)**
+
+##### supplemental_rejected_non_form
+
+**Definition:** logical bytes looked like JSON/protobuf/non-form; exporter refused fake form rows.
+**Impact:** No raw loss; no synthetic BODY parameters.
+**When it matters:** endpoints expected to be urlencoded forms after decompress.
+**Validate:** `event.type:parameter_integrity_detail AND event.data.category:supplemental_rejected_non_form` | Stats: **Supplemental Rejected (non-form)**
+
+##### unexpected_body_enumeration_gate
+
+**Definition:** WARN — BODY enumeration skipped for declared form/multipart though inference was not binary.
+**Impact:** Raw body should remain; unusual on application traffic.
+**When it matters:** any occurrence on in-scope application traffic.
+**Validate:** Log search `BODY enumeration skipped despite declared form`; compare raw `body.b64` / `body.text`.
+
+#### No raw data lost; derived field adjusted
+
+These entries are usually informational.
+
+##### compressed_wire_body_params
+
+**Definition:** DEBUG rollup grouping wire replace/drop/supplement categories.
+**Impact:** No raw loss. Drill into: `wire_replaced`, `wire_dropped`, `supplemental_added`, `supplemental_rejected_non_form`, `skip_path_rescued`.
+
+##### wire_replaced
+
+**Definition:** compressed wire; BODY rows replaced from parseable logical urlencoded bytes.
+**Impact:** No raw loss; corrected `request.parameters`.
+**Validate:** `event.type:parameter_integrity_detail AND event.data.category:wire_replaced` | Stats: **Wire BODY Replaced**
+
+##### supplemental_added
+
+**Definition:** BODY rows added from safe logical urlencoded bytes when Burp supplied none.
+**Impact:** No raw loss; detail docs use sample URLs only.
+**Validate:** `event.type:parameter_integrity_detail AND event.data.category:supplemental_added` | Stats: **Supplemental BODY Used**
+
+##### skip_path_rescued
+
+**Definition:** skip-path ran but parseable form fields recovered into `request.parameters`.
+**Impact:** No raw loss.
+**Validate:** `event.type:parameter_integrity_detail AND event.data.category:skip_path_rescued` | Stats: **Skip-path Rescued**
+
+##### synthetic_body_parameter_drops
+
+**Definition:** synthetic/nonsensical Burp BODY rows dropped before indexing.
+**Impact:** No raw loss.
+**Validate:** session stop Stats JSON / `stats_snapshot` synthesized-body counters.
+
+## Export efficiency, stability, and observability
+
+User-visible outcomes from export-efficiency work. Log signals: [Log Panel](Log-Panel). Metrics: [Stats Panel](Stats-Panel). `stats_snapshot` queries: [Stats Panel - Exporter stats_snapshot](Stats-Panel#exporter-stats_snapshot-in-opensearch).
+
+- Queue-backed traffic export with bounded memory and explicit backpressure
+- Prepare-once documents reused for OpenSearch, file, Traffic Spill, and retry paths
+- Soft Outage paces the destination; **Traffic Spill** absorbs live-traffic overflow until **Full** (then reject new live traffic — preserve earliest; not drop-oldest). Snapshot indexes do not disk-spill.
+- Adaptive batch sizing under cluster stress; shared soft outage + cooldown (5s → 15s → 30s → 60s) and shared AIMD bulk byte budget across OpenSearch / Amazon OpenSearch / Elasticsearch; bounded retry queues and outage mode
+- Parallel snapshot export with shared chunk tuning and periodic deduplication
+
+Implementation detail (orchestration, traffic offload/batching, batch controller API): [Contributor Guide — Export orchestration](Contributor-Guide#export-orchestration-implementation) · [Traffic export path](Contributor-Guide#traffic-export-path-offload-and-batching) · [Adaptive batch size](Contributor-Guide#adaptive-batch-size-implementation).
+
+## Troubleshooting
+
+| Symptom | Look here |
+| ------- | --------- |
+| No cluster / connection refused | [OpenSearch Home](https://github.com/AnomalousVectors/opensearch/wiki); Config **Test Connection** tooltip |
+| Backlog done but database not caught up | [Log — Run health](Log-Panel#run-health); [Stats — Failures vs Recovered](Stats-Panel#file-counts-and-database-counts) |
+| No `[SnapshotExport]` after **Start** | [Log — Run checklist](Log-Panel#run-checklist-startup-and-snapshot-lines) |
+| Amazon throughput gap / chart lull | [Log — Amazon signals](Log-Panel#amazon-opensearch-signals); [Stats — Database Capacity](Stats-Panel#database-capacity); [Stats FAQ](Stats-Panel#amazon-opensearch-search-destination-faq) |
+| Soft outage / shared cooldown / "export stopped?" | [Stats FAQ](Stats-Panel#amazon-opensearch-search-destination-faq); capacity pressure does **not** auto-disable Database (AUTH does) |
+| Remote Database: chart lull / Failures ahead of Recovered | [Config — Monitoring remote database exports](Config-Panel#monitoring-remote-database-exports); wait for backlog + recovery (often >> 5 minutes); [Stats — Database Capacity](Stats-Panel#database-capacity) |
+| Soft Outage + Traffic Spill Ready/In use/Full | Soft Outage paces; Traffic Spill absorbs live overflow until Full (reject new). [Stats — Overview](Stats-Panel#overview), [Stats — Traffic Spill](Stats-Panel#traffic-spill), [Config — Monitoring](Config-Panel#monitoring-remote-database-exports) |
+| Stop took too long / Permanent Drops on Stop | Graceful Stop ~20s wall-clock; undrained retries become Permanent Drops; second Stop is force-abort. [Config — Control actions](Config-Panel#control-actions) |
+| **Failures** > **Recovered** after **Stop** | Retry a few **Stop**/**Start** cycles first; then [Files alone](Config-Panel#file-only-fallback) — not Files+Database under pressure |
+| Temporary / session credentials mid-run | Prefer Amazon **IAM SigV4 - Profile**; [Config — Credential lifetime](Config-Panel#credential-lifetime-and-mid-run-auth-failures) |
+| DEBUG `[ParameterIntegrity]` | Hover Stats row; [Parameter integrity messages](Reference#parameter-integrity-messages) |
+| ERROR / `[PERMANENT]` | [Log — Indexing failures](Log-Panel#indexing-failures-ingestion) |
+| **Exported** vs `_count` mismatch | [Stats — Stop reconciliation](Stats-Panel#stop-reconciliation-log-panel-lines); [OpenSearch API](https://github.com/AnomalousVectors/opensearch/wiki/OpenSearch); remember cumulative `_count` and nested Lucene inflation ([Stats FAQ](Stats-Panel#amazon-opensearch-search-destination-faq)) |
+| Discover empty | [OpenSearch Dashboards](https://github.com/AnomalousVectors/opensearch/wiki/OpenSearch-Dashboards) — pattern, time field, range |
+| Discover Bad Request (large body) | [Dashboards — Known limits](https://github.com/AnomalousVectors/opensearch/wiki/OpenSearch-Dashboards) |
