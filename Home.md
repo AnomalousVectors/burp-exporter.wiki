@@ -1,4 +1,4 @@
-Burp Exporter is a Burp Suite extension that continuously exports settings, sitemap, issues, and traffic into index databases to support agentic penetration testing.
+Burp Exporter is a Burp Suite extension that continuously exports settings, sitemap, issues, and traffic into index databases to support agentic penetration testing and research.
 
 ## Quick Start
 
@@ -14,6 +14,8 @@ Recommended first-run flow:
 8. Once the running status indicator turns green, exporter is running.
 9. View the **Log** panel for status and errors.
 10. View the **Stats** panel for histograms and metrics.
+
+
 
 ## Documentation in this wiki
 
