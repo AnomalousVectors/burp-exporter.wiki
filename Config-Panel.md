@@ -38,6 +38,7 @@ Top Config card. Checkboxes (with `+` expanders where sub-options exist):
 
 - `NULL` **and** `FALSE_POSITIVE` severities are not exported and do not appear in the UI.
 - Snapshot backlog lines in the Log panel report `seen`, `exported`, and skip counts per source — handy when export scope is narrow.
+- Findings, Sitemap, Proxy History, and historic Proxy WebSocket work share one ordered startup coordinator. Each source starts with a 50-item slice, targets about 15 seconds per completed slice, and adapts within 1-250 items from its own prepared-byte and throughput history. A completed slice that severely overruns the target can shrink the next allowance immediately; the current slice is never interrupted. Each source then yields to the next lane. Only one heavy snapshot engine run executes at a time, which bounds prepared-document memory while allowing every source to make progress.
 
 
 
@@ -80,7 +81,7 @@ Explain Repeater trace fields this way:
 - `captureKey` / `fingerprint` — see [Repeater Tabs](#repeater-tabs-best-effort-startup-snapshot) (slot vs fingerprint dedupe). TRACE may also show `capturePath` (`request_editor`, `response_editor`, `context_menu`).
 - Startup summary lines may also include `alreadyCapturedSlotHighlights`. That is the coalesced roll-up for repeated duplicate-slot observations when a large Repeater set would otherwise spam the same trace line over and over. The detailed per-observation trace is still emitted for the first few repeats per slot/path.
 - Concurrent live gaps are expected when Burp exposes neither a stable request object identity nor a unique request/exchange byte pattern. In that case, Swing inspection is only a best-effort current-selection view, so the exporter intentionally prefers `ambiguous_null` over reusing whichever tab happened to be focused later.
-- Trace logs should always make it easy to answer: which signal supplied the tab/group labels, whether the exporter reused an earlier confident label, and whether null metadata was intentional because the live request was ambiguous.
+- Trace logs identify the signal that supplied tab/group labels, whether the exporter reused earlier confident metadata, and whether null metadata reflects an ambiguous live request.
 
 
 
@@ -108,11 +109,12 @@ Second card: **Burp Suite's**, **Custom** (up to 100 host or regex rows), or **A
 
 **User-facing feature** on traffic, sitemap, and findings HTTP shapes. Hover **Fields** tooltips on `body.b64` and `body.text` for control detail.
 
-- **Wire bytes** stay in `body.b64` / `body.length` always.
+- **Captured wire bytes** normally stay in `body.b64`; `body.length` always records the original captured length. Files retain the full body even when database pressure fitting later shortens the search copy.
 - **Agent-readable text** lands in optional `body.text` when insight rules allow (skipped for most `image/*`, `audio/*`, `video/*`, `font/*`, `model/*`; `application/octet-stream` only when `Content-Encoding` is present).
 - **Decompress** when `Content-Encoding` warrants it (stacked values applied innermost-first; **8 MiB** cap per step). Tokens: `gzip`, `x-gzip`, `deflate`, `br`, `zstd`, `compress`, `x-compress`, `identity`.
 - **Request-only gzip magic sniff** when no `Content-Encoding` but declared form/multipart and wire starts with `0x1f 0x8b`.
 - **Supplements** `request.parameters` BODY rows from decompressed urlencoded forms when Burp returns none.
+- **Database pressure fitting** can prefix-truncate body/payload and other large fields only when a prepared search document exceeds the current bulk byte budget. The indexed document sets `meta.search_truncated=true` and affected objects set `truncated=true`; body/payload length fields retain the original captured length. Files keep the full original document.
 
 ### Indexes and population
 
@@ -159,9 +161,11 @@ When **Database** targets a **non-local** endpoint (Amazon OpenSearch, a remote 
 
 1. **Log** — watch **WARN** and **ERROR** (capacity pressure, soft outage, auth rejection, permanent drops). Level filters and search help under load.
 2. **Stats histograms** — throughput charts often lull or go quiet during shared cooldowns, flush-slot waits, or soft outage. That is intentional pacing, not a hung export. Correlate long gaps with Misc Stats **Peak Cooldown Wait (ms)** and **Peak Flush Slot Wait (ms)** under [Database Run Peaks](Stats-Panel#database-run-peaks).
-3. **Failures** vs **Recovered Failures** — the main catch-up signal. **Failures** can climb while the destination is under pressure; **Recovered Failures** should rise as the retry drain succeeds.
+3. **Failures** vs **Recovered Failures** - the main catch-up signal. **Failures** can climb while the destination is under pressure; **Recovered Failures** rises as the retry drain succeeds.
 
 Resource limits on the destination are handled as gracefully as possible: shared backoff/cooldown, smaller bulks, soft outage, and retry queues — instead of hammering a struggling cluster. Shared AIMD capacity control applies across OpenSearch, Amazon OpenSearch, and Elasticsearch. The endpoint may take a while to accept traffic again. **No action is required** on your part while Config still shows Running and the exporter is pacing.
+
+Every adaptive search destination starts conservatively near a **1 MiB** bulk budget with one snapshot flush in flight. Healthy completed bulks can grow toward **5 MiB** and up to three in-flight snapshot flushes; hard `429`/`502`/`503`/`504` or transport pressure immediately floors the budget near **512 KiB** and serializes flushes until healthy progress is re-established.
 
 Under prolonged gateway pressure, **Soft Outage** plus a rising **Traffic Spill** status is expected for all search destinations. Soft Outage paces the destination; Traffic Spill absorbs live-traffic overflow until it is **Full**. When Traffic Spill is **Full**, new live traffic is no longer accepted so the earliest backlog stays contiguous (not drop-oldest). Snapshot indexes (findings/sitemap/settings) do not use disk spill.
 
@@ -172,14 +176,14 @@ Capacity scope cues in the Log:
 
 During Stop drain, shared cooldown waits are capped at **2 seconds** so shutdown can finish. Graceful **Stop** aims for about a **20 second** wall-clock budget; any retries still undrained at the deadline become **Permanent Drops** in the Stop summary (not silent loss). A second **Stop** click remains a force-abort.
 
-Exporter log/stats single-document pushes must **not** clear Soft Outage or shared AIMD alone. Soft Outage / hard cooldown can pause non-final exporter pushes so tiny exporter successes do not reopen a still-sick destination.
+Exporter log/stats single-document pushes do **not** clear Soft Outage or shared AIMD alone. Soft Outage / hard cooldown can pause non-final exporter pushes so tiny exporter successes do not reopen a still-sick destination.
 
 Wait until:
 
 - Startup/snapshot backlog lines in the Log show complete for the sources you care about, **and**
 - **Failures** has caught up with **Recovered Failures** (outstanding near zero aside from Permanent Drops / Retry Drops you already understand).
 
-On large remote runs this is often **much longer than five minutes**. Do not treat a short quiet stretch — or Failures ahead of Recovered for a few minutes — as a reason to Stop immediately. Let the backlog finish and the drain recover.
+On large remote runs this is often **much longer than five minutes**. A short quiet stretch - or Failures ahead of Recovered for a few minutes - commonly reflects the backlog and retry drain catching up.
 
 Auth failures (`401`/`403`) are different: those can disable the database destination and need credential fixes ([Credential lifetime](#credential-lifetime-and-mid-run-auth-failures)). Capacity detail: [Stats — Overview](Stats-Panel#overview), [Stats — Database Capacity](Stats-Panel#database-capacity), [Stats — Traffic Spill](Stats-Panel#traffic-spill), [Log — Run health](Log-Panel#run-health), [Amazon OpenSearch signals](Log-Panel#amazon-opensearch-signals).
 
@@ -202,7 +206,7 @@ Also: one file per logical index; append-only (**Stop** before archive/re-import
 
 ### Bulk re-import
 
-Stream each `.ndjson` file as the HTTP body of `POST /{index}/_bulk` with `Content-Type: application/x-ndjson` (`curl --data-binary @file.ndjson`). The target index comes from the URL, not the action line. The body must end with a newline. Split very large files into multiple `_bulk` requests if the cluster or proxy rejects the size.
+Stream each `.ndjson` file as the HTTP body of `POST /{index}/_bulk` with `Content-Type: application/x-ndjson` (`curl --data-binary @file.ndjson`). The target index comes from the URL, not the action line. Bulk request bodies end with a newline. Very large files can be sent as multiple `_bulk` requests when a cluster or proxy has a smaller request limit.
 
 **Rules:** use `.ndjson` (not `.jsonl`); match each file basename to its index; re-import is **not** idempotent. Before import, confirm action/document line pairs and `meta.schema_version` / `meta.extension_version` / `meta.indexed_at` on spot-checked bodies.
 
@@ -407,7 +411,7 @@ Import applies recognized settings and lists skipped items when any of these app
 
 **Import Config** — Applies non-secret settings from a JSON file and lists skipped unknown keys in the status bar and Log panel.
 
-**Start** — Validates index naming and destinations, creates indexes, runs startup snapshots for selected sources, and starts live reporters for the run.
+**Start** - Validates index naming and destinations, creates indexes, runs startup snapshots for selected sources, and starts live reporters for the run. If a selected index already exists, Start compares its live shard, replica-allocation, and refresh settings with the settings retained for the selected deployment. A confirmed incompatible index fails Start without changing or deleting data; correct its settings or delete/recreate it, then Start again. If a least-privilege database principal can use the index but receives HTTP 401/403 specifically when reading `_settings`, Log warns and Start continues without that optional compatibility check.
 
 **Stop** — First click starts a **graceful stop**: export stops accepting new work immediately (indicator **Stopping**; status shows queued traffic, spill, and retries). Shutdown aims for about a **20 second** wall-clock budget: finish the in-flight traffic bulk, stop periodic reporters, clear queued traffic and spill, drain retries when the database is enabled (Stop-path cooldown waits capped at **2 seconds**), push final exporter stats, log a session stop summary (with OpenSearch counts when the database is still active), then close connection pools and return to **Stopped**. Retries still undrained at the deadline become **Permanent Drops** in the Stop summary (not silent loss). Cancelled pushes log at TRACE and do not add to failure counters.
 

@@ -15,6 +15,8 @@ Per-source traffic subrows break down live volume by Burp tool where applicable.
 
 While export is **stopped**, the dashboard refreshes on a reduced cadence (one-fifth the active rate); full refresh resumes on **Start**. Chart style (**Smooth**, **Simple**, **Accessible**) persists across runs. The heap chart is JVM-wide — a non-zero baseline when stopped is normal.
 
+**Smooth** uses denser spline interpolation, rounded joins, and extra Y-axis headroom so short throughput spikes remain fluid without clipping. It changes presentation only; it does not invent extra samples or alter the underlying counters.
+
 ## File Counts and Database Counts
 
 | Card | When visible | What it shows |
@@ -22,11 +24,13 @@ While export is **stopped**, the dashboard refreshes on a reduced cadence (one-f
 | **File Counts** | File destination enabled | Per-index counts and session file totals |
 | **Database Counts** | Database destination configured | Per-index counts for database pushes |
 
+Database Counts follows the delivery timeline from left to right: **Index**, **Exported**, **Failures**, **Queued**, **Recovered Failures**, **Retry Drops**, **Permanent Drops**, **Last Bulk (ms)**, **Last Error**. Traffic source subrows and the Total row use the same order.
+
 **Run caught up?** Compare Log `[StartupExport]` / `[SnapshotExport]` completion lines (backlog done) with **Failures** vs **Recovered Failures** here (database caught up when they match, if retry recovery succeeds). See [Log Panel — Run health](Log-Panel#run-health).
 
 **Remote / non-local destinations:** Histogram lulls and **Failures** ahead of **Recovered Failures** are normal while soft outage / cooldown runs — watch [Database Capacity](#database-capacity) gauges. Operator wait / catch-up rules: [Config - Monitoring remote database exports](Config-Panel#monitoring-remote-database-exports).
 
-**Failures** vs **Recovered Failures** — index totals are authoritative. **Failures** is a plain first-failure count of documents that reported a failed search push; it does not decrement on later success and is not a multi-round attempt counter (retry-drain re-pushes must not inflate it). **Recovered Failures** is later success via the retry drain (assumed while export is running). **Outstanding** is roughly `Failures - Recovered Failures - Permanent Drops - Retry Drops`. Permanent Drops / Retry Drops / Queued are separate columns; Misc Stats **Retry Attempts** counts drain re-pushes; Log emits DEBUG on each drain push and INFO when a drain push fails or recovers (recoveries may include `evidence=bulk_item_success`). Every Database Counts and File Counts column header has a tooltip. Traffic source subrows show route Failures and Recovered Failures when attributed; a dash on Recovered Failures means recoveries were index-only or ambiguous when session totals already balance.
+**Failures** vs **Recovered Failures** - index totals are authoritative. **Failures** is a plain first-failure count of documents that reported a failed search push; it does not decrement on later success and is not a multi-round attempt counter (retry-drain re-pushes do not inflate it). **Recovered Failures** is later success via the retry drain (assumed while export is running). **Outstanding** is roughly `Failures - Recovered Failures - Permanent Drops - Retry Drops`. Queued, Recovered Failures, Retry Drops, and Permanent Drops then show the recovery path in chronological order; Misc Stats **Retry Attempts** counts drain re-pushes. Log emits DEBUG on each drain push and INFO when a drain push fails or recovers (recoveries may include `evidence=bulk_item_success`). Every Database Counts and File Counts column header has a tooltip. Traffic source subrows show route Failures and Recovered Failures when attributed; a dash on Recovered Failures means recoveries were index-only or ambiguous when session totals already balance.
 
 **Stuck with unrecovered failures?** Prefer a few **Stop** / **Start** retries after soft outage clears (see Misc Stats **Database Capacity** and [Log - Export retries](Log-Panel#export-retries-and-outage)). If the outstanding gap still will not close — especially on **Amazon OpenSearch** under sustained capacity pressure — switch to **Files (NDJSON) alone** (not JSONL; only NDJSON imports directly into OpenSearch). Do **not** add Files as a second destination while Database is under pressure. Details: [Config — File-only fallback](Config-Panel#file-only-fallback).
 
@@ -55,13 +59,27 @@ First Misc Stats section (product label **Overview**; older docs said **Global**
 | **Files Exported Size** | Total bytes successfully written to the files destination this run (shown when Files is enabled). | Default font |
 | **Traffic Spill Status** | Live-traffic overflow valve: **Ready** (empty), **In use** (holds backlog), **Full** (cannot accept more; new live traffic rejected so earliest backlog is kept). Complements Soft Outage across all search destinations. | **Ready** / **In use** default font; **Full** red |
 
+### Database Session
+
+When a database destination is active, **Database Session** summarizes run-level delivery and recovery. **Count Basis** states that the live card, Database Counts table, and **Copy** output use in-process session counters; the Stop `search_counts` log uses final database `_count` values. **Permanent Drops** remains the authoritative total; **Permanent Drop Reasons** provides its stable reason breakdown as `reason=count` values:
+
+| Reason key | Meaning |
+| ---------- | ------- |
+| `max_fit_exceeded` | A search document remained larger than the absolute **5 MiB** bulk ceiling after deterministic structural fitting. |
+| `mapping_or_validation_rejected` | A non-retryable mapping, parse, or validation rejection. |
+| `stop_discard` | Bounded Stop/shutdown handling could not finish the document. |
+| `destination_unavailable` | The configured database destination was unavailable or disabled before retry ownership could continue. |
+| `other` | A permanent lifecycle path not covered by the stable categories above. |
+
+The same reason summary appears in **Copy** output and the Stop `misc_stats` JSON. File documents are never shortened by search fitting.
+
 ### Database Capacity
 
 When a search database destination is active, Misc Stats includes a **Database Capacity** group (also in **Copy** clipboard text):
 
 | Row | Meaning |
 | --- | ------- |
-| **Bulk Byte Budget** | Current adaptive bulk payload ceiling shared by all search destinations (Amazon starts near **1 MiB**; OpenSearch/Elasticsearch start near **5 MiB**; floor **512 KiB**; grows toward **5 MiB**). |
+| **Bulk Byte Budget** | Current adaptive bulk payload ceiling shared by all search destinations. Each destination starts near **1 MiB**, floors near **512 KiB** under hard pressure, and can grow toward **5 MiB** after healthy completed bulks. |
 | **Snapshot Flush Cap** | How many snapshot bulk flushes may run in parallel — **1**, **2**, or **3** depending on shared AIMD health (drops under hard capacity pressure, restores when healthy). |
 | **Cooldown Remaining** | Time left on the shared capacity cooldown before the next bulk send (`-` when idle). |
 | **Pressure Streak** | Consecutive capacity events since the last successful bulk; drives cooldown escalation **5s → 15s → 30s → 60s**. |
@@ -93,9 +111,9 @@ Peak depths/waits observed during the current export run (reset on **Start**):
 | **Peak Traffic Spill** | Highest Traffic Spill file backlog (product label; older docs said Peak Spill). |
 | **Peak Retry Queue** | Highest retry-queue depth. |
 | **Peak Snapshot Chunk Target** | Highest snapshot chunk target. |
-| **Peak Snapshot Flush (ms)** | Longest snapshot flush duration. |
+| **Peak Snapshot Flush (ms)** | Longest completed single snapshot chunk flush wall time. This is not the cumulative flush time for an entire reporter backlog. |
 | **Peak Cooldown Wait (ms)** | Longest shared capacity cooldown wait. Histogram gaps often match this or flush-slot waits. |
-| **Peak Flush Slot Wait (ms)** | Longest wait for a snapshot flush slot (~120 s watchdog can cancel a stuck slot and enqueue retry). |
+| **Peak Flush Slot Wait (ms)** | Longest wait for a snapshot flush slot. At ~120 s the watchdog warns, but the snapshot continues waiting for the transport timeout/retry outcome; **Stop** still cancels active run work. |
 
 ### Parameter Integrity wiki links
 
@@ -117,7 +135,7 @@ In-app Misc Stats tooltips cite Data Integrity guidance without clickable URLs. 
 | ----- | ----------------- |
 | **Idle** (loaded, export stopped) | No measurable memory growth from this extension; Stats dashboard refresh is quiesced. |
 | **Active export, moderate load** | A few hundred MiB above baseline, dominated by Burp snapshot reads and configured queue depth. |
-| **Active export, heavy load** | Bounded by traffic queue capacity, retry queue capacity, bulk payload cap, and in-flight bulks — not by total documents observed. |
+| **Active export, heavy load** | Bounded by traffic/retry queue capacity, a maximum 512 prepared snapshot documents, one heavy snapshot engine run at a time, the bulk payload cap, and in-flight bulks - not by total documents observed. |
 | **After Stop** | Queues drain; connection pools close asynchronously. Committed JVM heap may remain elevated until the next GC cycle (OpenJDK behaviour). |
 | **After unload** | Pools, schedulers, and session credentials are released; state resets for repeat-unload safety. |
 
@@ -129,7 +147,7 @@ Use Misc Stats OpenSearch subgroups (Session, Traffic, Traffic Spill, Retry) bef
 
 On **Stop**, the exporter logs compact JSON summaries with `[Stats] Session stop` prefixes for file counts, OpenSearch counts, and Misc Stats. These appear in the [Log panel](Log-Panel) even though they describe Stats.
 
-- **search_counts summary** — refreshes Database Counts **Exported** from live `_count` when the database is active; falls back to session counters with count_warning on failure. Classic OpenSearch / hosted Amazon may call `_refresh` before `_count`. Destinations that reject refresh (`404`/`405`, including many Amazon Serverless paths) skip refresh and still `_count`.
+- **search_counts summary** - refreshes Database Counts **Exported** from live `_count` when the database is active; falls back to session counters with `count_warning` on failure. The JSON includes `count_source`, `session_exported_total`, and a `count_note` explaining that `_count` is collected after the final exporter `stats_snapshot`. Classic OpenSearch / hosted Amazon may call `_refresh` before `_count`. Destinations that reject refresh (`404`/`405`, including many Amazon Serverless paths) skip refresh and still `_count`.
 - **Final stats push** — one last `stats_snapshot` to the Exporter index when database export is active (`[Stats] Final exporter stats push: success.` or WARN on failure).
 
 Compare Stats, Stop JSON, and `stats_snapshot`. `_count`: [OpenSearch — Working with indexed data](https://github.com/AnomalousVectors/opensearch/wiki/OpenSearch). Burp validation: [Data Integrity](Reference#data-integrity).
@@ -145,7 +163,7 @@ Operator oddities seen on Amazon Hosted, Amazon Serverless, and stressed search 
 | "Export stopped itself" but Config still Running | Soft outage or long cooldown — not an AUTH auto-disable. AUTH `401`/`403` disables Database; capacity pressure does not. |
 | Stop log mentions unsupported `_refresh` / skips refresh | Expected on some Serverless paths; final counts still use `_count`. |
 | `_cat/indices?v` returns `403` on AOSS | Platform limitation for some cat APIs; use allowed index APIs / Dashboards instead of treating it as Burp auth failure. |
-| `_count` higher than session **Exported** after re-runs | Counts are **cumulative** on the index; wipe or use a fresh index base when comparing one run. Nested mappings also inflate Lucene/`_cat` doc counts vs logical documents — prefer `_count` for totals. |
+| `_count` higher than session **Exported** | On a fresh run, Stop writes the final exporter `stats_snapshot` before collecting `_count`; an immediately captured live panel may still show the prior session-counter refresh. Use **Count Basis**, `count_source`, `session_exported_total`, and `count_note` to reconcile it. After re-runs, `_count` is also **cumulative**; wipe or use a fresh index base when comparing one run. Nested mappings inflate Lucene/`_cat` doc counts vs logical documents - prefer `_count` for totals. |
 | CloudWatch `write-rejected=0` but Burp soft-outage | Client still saw gateway/timeout/item throttle; write-rejected is not the only capacity signal. |
 | **Failures** == **Recovered Failures** after a noisy run | Drain recovered; outstanding is zero even if both counters are large. |
 | Traffic sub-rows show `-` on Recovered | Recoveries were index-level / ambiguous while session totals already balance. |
@@ -171,8 +189,8 @@ Counters in StatsPanel, snapshot completion logs, and exporter `stats_snapshot` 
 
 **Re-export expectations:**
 
-- OpenSearch assigns `_id`; there is no client-side stable document id. On a **fresh** index after one pass (stop export before sitemap/findings 30s polls repeat), **Exported** should align with `_count`.
-- **Stop → Start** on the same index without wiping re-indexes traffic/snapshots again (new `_id` values). **Sitemap** and **Findings** 30s polls export only new/changed rows while export runs; Exported and `_count` should stay flat after backlog unless Burp data changes.
+- OpenSearch assigns `_id`; there is no client-side stable document id. On a **fresh** index after one pass (stop export before sitemap/findings 30s polls repeat), **Exported** aligns with `_count`.
+- **Stop → Start** on the same index without wiping re-indexes traffic/snapshots again (new `_id` values). **Sitemap** and **Findings** 30s polls export only new/changed rows while export runs; Exported and `_count` remain flat after backlog unless Burp data changes.
 - File exports append every document each run (duplicate lines allowed; dedupe downstream in analytics if needed).
 
 **Operator checklist:** After a fresh index export, compare StatsPanel **Exported** to `_count` on the traffic index. Counters reset on each Start (`resetForRun`). Exporter `stats_snapshot` uses `indexes.<key>.exported` and `count` (same value).
@@ -181,7 +199,7 @@ Counters in StatsPanel, snapshot completion logs, and exporter `stats_snapshot` 
 ## Exporter stats_snapshot in OpenSearch
 When **Exporter** is selected, periodic `stats_snapshot` documents land in `INDEX_BASE_NAME-exporter`. Exporter `stats_snapshot` documents also carry spill depth, snapshot flush executor pressure, live bulk shape, run peaks, and sitemap filter summaries for post-run analysis.
 
-- **stats_snapshot `event.data` layout (nested):** **`jvm`** — heap/non-heap/thread/GC fields. **`export`** — `running`, `batch_size` (shared `BatchSizeController` only; proxy history uses separate chunk sizing), `throughput_docs_per_sec_60`, optional `start_to_first_traffic_ms`, optional `bulk_target_batch_last`, optional `bulk_attempted_docs_last`. **`indexes`** — per key (`traffic`, `exporter`, `settings`, `sitemap`, `findings`) — `{ count, bytes, failures (optional) }`. **`traffic`** — `queue_size`, `queue_drops`, optional `tool_source_fallback_hits`, optional `last_live_bulk_duration_ms` (most recent live-drain bulk only; not proxy-history snapshot wall time), optional **`attribution`** (`opensearch` / `file` with sparse `source` and `tool_type`; `source_failures` / `tool_type_failures` only when traffic failures &gt; 0; `file` omitted when file export off). **`stats`** — non-zero counters only; sparse `repeater_live_metadata_sources`. **`proxy_history_last_run`** — after backlog snapshot (`attempted`, `success`, `duration_ms`, `docs_per_sec`, `final_chunk_target`, optional `chunks`, `avg_chunk_docs`, `avg_chunk_bytes`, optional `build_wall_ms`, `build_cpu_ms`, `flush_ms`, `build_workers`). **`event.summary`** — `stats_snapshot`. Sparse maps omit zero counters; file attribution is omitted when file export is off.
+- **stats_snapshot `event.data` layout (nested):** **`jvm`** - heap/non-heap/thread/GC fields. **`export`** - `running`, `batch_size` (shared `BatchSizeController` only; proxy history uses separate chunk sizing), `throughput_docs_per_sec_60`, optional `start_to_first_traffic_ms`, optional `bulk_target_batch_last`, optional `bulk_attempted_docs_last`. **`indexes`** - per key (`traffic`, `exporter`, `settings`, `sitemap`, `findings`) - `{ count, bytes, failures (optional) }`. **`traffic`** - `queue_size`, `queue_drops`, optional `tool_source_fallback_hits`, optional `last_live_bulk_duration_ms` (most recent live-drain bulk only; not proxy-history snapshot wall time), optional **`attribution`** (`opensearch` / `file` with sparse `source` and `tool_type`; `source_failures` / `tool_type_failures` only when traffic failures &gt; 0; `file` omitted when file export off). **`stats`** - non-zero counters only, including sparse `permanent_drop_reason_counts` when permanent drops occur and sparse `repeater_live_metadata_sources`. **`proxy_history_last_run`** - after backlog snapshot (`attempted`, `success`, `duration_ms`, `docs_per_sec`, `final_chunk_target`, optional `chunks`, `avg_chunk_docs`, `avg_chunk_bytes`, optional `build_wall_ms`, `build_cpu_ms`, `flush_ms`, `build_workers`). **`event.summary`** - `stats_snapshot`. Sparse maps omit zero counters; file attribution is omitted when file export is off.
 
 ### `stats_snapshot` field paths and example queries
 
@@ -205,6 +223,7 @@ Filter to stats documents with:
 | `event.data.traffic.attribution.opensearch.source.proxy_history_snapshot` | Proxy history snapshot attribution |
 | `event.data.traffic.attribution.opensearch.tool_type.REPEATER_TABS` | Repeater Tabs tool attribution |
 | `event.data.stats.docs_with_skipped_body_enumeration_total` | Body enumeration skips |
+| `event.data.stats.permanent_drop_reason_counts.max_fit_exceeded` | Search documents that could not fit the absolute bulk ceiling |
 | `event.data.proxy_history_last_run.success` | Last proxy history snapshot success |
 
 **Traffic indexed over time (line chart):**
@@ -234,12 +253,12 @@ Filter to stats documents with:
 
 ## Traffic and memory (constraints)
 - **Behaviour:** Traffic documents are built on the HTTP thread but **not** pushed there; they are offered to a bounded queue and a dedicated worker drains and sends via the compatible `_bulk` API (see [Contributor Guide - Traffic export path](Contributor-Guide#traffic-export-path-offload-and-batching)). The traffic path uses **chunked** request body (NDJSON written incrementally from the queue) so we do not hold a full batch list or full `BulkRequest` in memory; only the queue and one doc in flight for serialization. Batching, time-based flush, and a 5MB cap per bulk request keep latency and memory in check.
-- **Managed temp root:** Automatic, non-user-chosen exporter disk writes should live under one temp-root named `burp-exporter`. Do not scatter spill or helper temp files across ad hoc `af-`*, `cfg-export-`*, or other unrelated temp directories.
+- **Managed temp root:** Automatic, non-user-chosen exporter disk writes use one temp root named `burp-exporter`. This keeps spill and helper files together instead of scattering them across ad hoc `af-`*, `cfg-export-`*, or unrelated temp directories.
 - **Spill path:** Traffic spill files live under the managed root (for example `%TEMP%\burp-exporter\spill`). This keeps overflow storage discoverable and easier to clean up during troubleshooting.
 - **Managed disk cap:** Exporter-managed disk usage (spill and other non-user-chosen disk content) is capped at **1 GiB**. This cap is separate from the destination volume free-space check described below.
 - **Low-disk rule:** Before any exporter file write, preserve a **1 GiB free-space reserve** on the target volume. When the write would breach that reserve, refuse the write, log an error, and update the UI status instead of continuing to consume disk until the volume is nearly full.
-- **Sink-specific low-disk behavior:** If disk/file sink is the only active sink, low disk stops export and the control status should read `Stopped due to low disk space`. If OpenSearch remains enabled, local disk writes stop but OpenSearch export may continue; status should clearly indicate that only local disk writes were stopped.
-- **Current write surfaces covered by the guard:** traffic spill, config export, log save, JSON file creation, and exporter-managed temporary files. Keep new file-writing code aligned with the same guard rather than bypassing it.
+- **Sink-specific low-disk behavior:** If disk/file sink is the only active sink, low disk stops export and the control status reads `Stopped due to low disk space`. If OpenSearch remains enabled, local disk writes stop while OpenSearch export can continue; status identifies that only local disk writes stopped.
+- **Current write surfaces covered by the guard:** traffic spill, config export, log save, JSON file creation, and exporter-managed temporary files. New file-writing paths use the same guard so low-disk behavior remains consistent.
 
 ### In-process memory guards (catalog)
 

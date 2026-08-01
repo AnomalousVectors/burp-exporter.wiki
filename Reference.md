@@ -31,7 +31,7 @@ Use this section to answer the first question a Burp user has when an integrity 
 
 #### Overview
 
-- Raw HTTP evidence is the primary fidelity guarantee. `request.body.b64`, `response.body.b64`, body length fields, WebSocket payload bytes, and original request/response structures preserve captured evidence even when derived search helpers are capped, skipped, corrected, or supplemented.
+- Raw HTTP evidence is the primary fidelity guarantee. Files retain the full prepared document. Database export normally retains full `request.body.b64`, `response.body.b64`, and WebSocket payload bytes, but may prefix-truncate large search fields under bulk-budget pressure; affected objects set `truncated=true`, `meta.search_truncated=true`, and length fields retain the original captured length.
 - Derived fields such as `request.parameters`, `request.body.text`, `response.body.text`, `request.path.query`, `burp.repeater.*`, and exporter stats are convenience/search/analysis surfaces. They can be intentionally absent, capped, null, or best-effort without implying raw evidence was lost.
 - Most high-cardinality or odd BODY-parameter signals in web app pentests come from fuzzing, analytics, stats, tracking, generated fields, compressed bodies, or intentionally noisy endpoints. Treat them as derived-field hygiene unless the host/endpoint and helper field matter to the test objective.
 - Exporter `stats_snapshot` data, LogPanel summaries, session stop Stats JSON, and `parameter_integrity_detail` documents are validation surfaces. LogPanel gives the bottom line and exact wiki anchor; OpenSearch drill-down is optional and useful only when the affected derived data may matter.
@@ -40,7 +40,7 @@ Use this section to answer the first question a Burp user has when an integrity 
 
 Use this distinction so logs that affect only a derived field are not mistaken for raw evidence loss:
 
-- **Raw evidence:** `body.b64` and `body.length` preserve the captured wire bytes. For compressed HTTP bodies, `body.b64` stays the wire payload; optional `body.text` is the agent-readable decoded/decompressed view when the exporter can safely derive one.
+- **Raw evidence:** Files preserve full `body.b64` and the captured length. Database documents normally do too; when search-only pressure fitting activates, `body.b64` can contain a retained prefix while `body.length` stays the original wire length and `body.truncated=true` marks the difference. For compressed HTTP bodies, optional `body.text` is the agent-readable decoded/decompressed view when the exporter can safely derive one.
 - **Derived text:** `body.text` is searchable and useful for LLM/agent workflows, but it is conditional. A missing `body.text` usually means the body was binary, unsupported, too risky to decode, or intentionally insight-gated.
 - **Derived parameters:** `request.parameters` is a search helper built from Montoya parameter APIs plus exporter safeguards. It may be capped, supplemented, or intentionally incomplete while raw body bytes remain complete.
 - **Best-effort metadata:** Repeater tab/group fields and some timing fields depend on Montoya/Swing surfaces. Null can mean "not safely attributable," not "export failed."
@@ -73,9 +73,9 @@ These entries affect whether documents reached OpenSearch or whether exact-searc
 
 **When to investigate:** investigate any non-zero permanent drop count.
 
-**How to validate:** grep exporter logs for `[PERMANENT]`, check Stats `Permanent Drops`, and inspect `event.data.indexes.<index>.permanent_drops` in exporter `stats_snapshot` docs.
+**How to validate:** grep exporter logs for `[PERMANENT]`, check Stats `Permanent Drops` / `Permanent Drop Reasons`, and inspect sparse `event.data.stats.permanent_drop_reason_counts` in exporter `stats_snapshot` docs.
 
-**Expected benign cases:** none for release-quality runs. Test runs that intentionally push malformed docs should clean up and document the reason.
+**Expected benign cases:** none for release-quality runs. Test runs that intentionally push malformed docs clean up the resulting data and document the reason.
 
 ###### retry_queue_growth
 
@@ -103,7 +103,7 @@ These entries affect whether documents reached OpenSearch or whether exact-searc
 
 **How to validate if it matters:** search exporter logs for `immense term`; check whether the failed field is a very long keyword helper. After an extension upgrade, delete stale indexes and **Start** again if schema errors persist.
 
-**Common benign causes:** very long headers, URLs, cookies, payload-derived strings, or evidence blobs that should be read from `_source` instead of keyword fields.
+**Common benign causes:** very long headers, URLs, cookies, payload-derived strings, or evidence blobs that are best read from `_source` instead of keyword fields.
 
 ###### nested_document_limit_exceeded
 
@@ -156,7 +156,7 @@ The Traffic index, Sitemap HTTP documents, Findings `requests_responses`, and Fi
 #### Field Selection and Partial Export
 
 - The Fields panel controls document `_source`, not the search database mapping. Unchecked optional leaves are stripped before database/file export; required fields remain.
-- Partial-field exports remain valid sparse documents. Downstream agents should treat optional fields as nullable/absent, especially large bodies, headers, cookies, Repeater metadata, and derived text fields.
+- Partial-field exports remain valid sparse documents. Optional fields can be absent or null, especially large bodies, headers, cookies, Repeater metadata, and derived text fields.
 - Disabling a field can reduce storage/bandwidth but can also remove inputs an agent expected. Check the active field selection before treating absent optional fields as evidence that Burp did not capture something.
 - Re-imported file output uses the same field filter that OpenSearch export used during the original run.
 
@@ -166,8 +166,33 @@ The Traffic index, Sitemap HTTP documents, Findings `requests_responses`, and Fi
 - Document shape is built in Java. The mapping describes what OpenSearch can index; it does not decide which fields producers emit.
 - The **Fields** panel controls document `_source` only. Unchecked optional leaves are stripped before export; the index schema is unchanged.
 - Required metadata fields (`meta.schema_version`, `meta.extension_version`, `meta.indexed_at`) are always present on exported documents.
-- `body.b64` and body length fields are always evidence-preserving on exported documents.
+- Files preserve complete body evidence. Database pressure fitting may shorten `body.b64` / `body.text` while preserving original body length and setting `body.truncated=true` plus `meta.search_truncated=true`.
 - **Upgrade / schema mismatch:** If indexes predate an extension upgrade, delete affected indexes and **Start** again so current bundled mappings apply (for example two-layer `body.b64` + optional `body.text`).
+
+#### Export size limits
+
+These limits prevent one derived field or document from destabilizing the export. They do not all have the same integrity impact:
+
+| Mechanism | Effect | Threshold | Integrity impact |
+| --------- | ------ | --------- | ---------------- |
+| URL / BODY parameter lists | Keeps the first 1,000 structured parameters. Raw URL and body evidence remain available unless the separate search-pressure fitter later activates. | 1,000 entries per source/type | Derived parameter enumeration can be incomplete. |
+| Content-Encoding decompression | Refuses an expanded decoded view above the safety cap; wire `body.b64` remains available. | 8 MiB per decompression step | `body.text` may be absent; captured wire body remains. |
+| Mapping `ignore_above` | Keeps the value in `_source` but omits the over-long keyword term from exact search, sorting, and aggregation. | 8,191 characters on guarded keyword fields | Exact `.raw` queries may miss the value; `_source` retains it. |
+| Live database bulk budget | Derives a search-only fitted copy, prefix-truncating bodies/payloads and then other large fields/lists as needed. | Adaptive 512 KiB-5 MiB request ceiling | Indexed payload can be incomplete; `truncated=true`, original length, and `meta.search_truncated=true` make this queryable. Files remain full fidelity. |
+| Absolute maximum fit | Permanently rejects a search document only when the smallest supported fitted shape still exceeds 5 MiB. | 5 MiB | Database document is absent; rich ERROR and `max_fit_exceeded` reason identify it. Files copy remains unchanged. |
+| Mapping/parse/validation rejection | Stops retrying deterministic poison work. | Destination rejection | Database document is absent; inspect Permanent Drop Reasons and ERROR detail. |
+| Traffic queue/spill/retry admission | Rejects new work when bounded memory/disk rails are exhausted. | Live runtime budgets | Document may never be exported; Stats and overflow summaries record the loss. |
+| File/disk guard | Stops or refuses file writes before configured/volume limits are exceeded. | Configured file cap plus free-space rules | File path stops; database export may continue when still enabled. |
+
+Useful database queries:
+
+```text
+meta.search_truncated:true
+response.body.truncated:true
+response.body.truncated:true AND response.body.length:>1048576
+```
+
+For Findings evidence, apply the same checks under `requests_responses.request.body` or `requests_responses.response.body`. Length is the original captured size, not the retained prefix size.
 
 #### Malformed typed helpers
 
@@ -272,7 +297,7 @@ In-app **Stats** Parameter Integrity tooltips and DEBUG `[ParameterIntegrity]` l
 | [body_params_truncated](Reference#body_params_truncated) | BODY cap (pairs with Wire BODY Dropped) |
 | [compressed_wire_body_params](Reference#compressed_wire_body_params) | Rollup for wire replace / drop / supplement family |
 
-Integrity-related LogPanel lines are intentionally concise. They should answer the bottom line first, include an exact wiki anchor, and mention OpenSearch drill-down only when the affected endpoint or derived field matters.
+Integrity-related LogPanel lines are intentionally concise: they give the outcome first, include an exact wiki anchor, and mention OpenSearch drill-down only when the affected endpoint or derived field matters.
 
 Burp-first triage:
 
@@ -314,7 +339,7 @@ These entries say the exporter preserved raw evidence while adjusting a derived 
 
 **Definition:** declared form/multipart but logical body sniffed binary; BODY enumeration skipped.
 **Impact:** No raw loss; `request.parameters` BODY rows may be absent by design.
-**When it matters:** in-scope hosts that should contain real form fields.
+**When it matters:** in-scope hosts expected to contain real form fields.
 **Validate:** `event.type:parameter_integrity_detail AND event.data.category:misgate_binary` | Stats: **Mis-gate Suspects**
 
 ##### wire_dropped
@@ -334,7 +359,7 @@ These entries say the exporter preserved raw evidence while adjusting a derived 
 ##### unexpected_body_enumeration_gate
 
 **Definition:** WARN — BODY enumeration skipped for declared form/multipart though inference was not binary.
-**Impact:** Raw body should remain; unusual on application traffic.
+**Impact:** The raw body remains available; this is unusual on application traffic.
 **When it matters:** any occurrence on in-scope application traffic.
 **Validate:** Log search `BODY enumeration skipped despite declared form`; compare raw `body.b64` / `body.text`.
 
@@ -377,9 +402,10 @@ User-visible outcomes from export-efficiency work. Log signals: [Log Panel](Log-
 
 - Queue-backed traffic export with bounded memory and explicit backpressure
 - Prepare-once documents reused for OpenSearch, file, Traffic Spill, and retry paths
+- If the live byte budget shrinks while a bulk waits for pacing, derived search copies are re-fitted and re-split before HTTP; original prepared documents and Files output stay unchanged.
 - Soft Outage paces the destination; **Traffic Spill** absorbs live-traffic overflow until **Full** (then reject new live traffic — preserve earliest; not drop-oldest). Snapshot indexes do not disk-spill.
 - Adaptive batch sizing under cluster stress; shared soft outage + cooldown (5s → 15s → 30s → 60s) and shared AIMD bulk byte budget across OpenSearch / Amazon OpenSearch / Elasticsearch; bounded retry queues and outage mode
-- Parallel snapshot export with shared chunk tuning and periodic deduplication
+- Parallel snapshot export with shared chunk tuning, per-lane prepared-byte/throughput history for the next startup slice allowance, and periodic deduplication
 
 Implementation detail (orchestration, traffic offload/batching, batch controller API): [Contributor Guide — Export orchestration](Contributor-Guide#export-orchestration-implementation) · [Traffic export path](Contributor-Guide#traffic-export-path-offload-and-batching) · [Adaptive batch size](Contributor-Guide#adaptive-batch-size-implementation).
 
@@ -388,6 +414,7 @@ Implementation detail (orchestration, traffic offload/batching, batch controller
 | Symptom | Look here |
 | ------- | --------- |
 | No cluster / connection refused | [OpenSearch Home](https://github.com/AnomalousVectors/opensearch/wiki); Config **Test Connection** tooltip |
+| Start fails on existing index settings | When Log names a confirmed mismatch, the index uses shard, replica-allocation, or refresh settings that do not match the selected deployment. Start does not mutate or delete it; correct the settings or delete/recreate the index. HTTP 401/403 on the optional `_settings` inspection now warns and continues unverified for least-privilege principals. [Config - Control actions](Config-Panel#control-actions) |
 | Backlog done but database not caught up | [Log — Run health](Log-Panel#run-health); [Stats — Failures vs Recovered](Stats-Panel#file-counts-and-database-counts) |
 | No `[SnapshotExport]` after **Start** | [Log — Run checklist](Log-Panel#run-checklist-startup-and-snapshot-lines) |
 | Amazon throughput gap / chart lull | [Log — Amazon signals](Log-Panel#amazon-opensearch-signals); [Stats — Database Capacity](Stats-Panel#database-capacity); [Stats FAQ](Stats-Panel#amazon-opensearch-search-destination-faq) |

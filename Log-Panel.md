@@ -12,7 +12,7 @@ Scrollable log with **level** filter (includes **TRACE**), **search**, and toolb
 
 | Destination | What goes there |
 | ----------- | --------------- |
-| **Burp console** | Extension load banner and errors only |
+| **Burp console** | Extension initialization/unload messages and initialization failures only |
 | **Log panel** (this tab) | Extension package log lines (DEBUG+ by default) |
 | **Exporter index** (database) | Config snapshot on **Start**, log events, and stats snapshots when **Exporter** is selected, export is running, and a database destination is active |
 
@@ -22,6 +22,7 @@ Scrollable log with **level** filter (includes **TRACE**), **search**, and toolb
 - Indexing failures at **ERROR**.
 - Full HTTP request/response detail only for **Test Connection** and index creation (at **DEBUG** here, not the Burp console).
 - During large snapshots, [EdtMonitor](https://github.com/AnomalousVectors/burp-exporter/blob/master/src/main/java/ai/anomalousvectors/tools/burp/utils/concurrent/EdtMonitor.java) may log EDT stack traces here if the tick budget is missed (panel-only; not indexed to OpenSearch).
+- After `[Export] Stopped.` or force-stop, run-scoped Log-panel output stays silent until the next **Start**; late transport completions cannot resume the finished run's accounting.
 
 ## Run health
 
@@ -43,6 +44,7 @@ On **Start**, major export paths log completion totals you can use as a run chec
 | When | Log shape (examples) | What it tells you |
 | ---- | -------------------- | ----------------- |
 | Traffic startup backlog finishes | `[StartupExport] Traffic: startup backlog complete` | Aggregate startup traffic docs across Repeater Tabs, Proxy WebSocket history, and Proxy History, with per-source counts and file/OpenSearch failure totals |
+| Adaptive startup slice completes | `[StartupExport] <source>: slice lane=... range=... count=... bytes=... elapsedMs=... nextTarget=... reason=...` | Findings, Sitemap, Proxy History, and Proxy WebSocket each start at **50** items, target about **15 s** per completed slice, and adapt independently within **1-250** items from per-lane prepared-byte and throughput history before yielding to the next lane |
 | Per traffic source completes | `[SnapshotExport] Repeater Tabs:` / `Proxy WebSocket:` / `Proxy History:` | Per-source captured, file-written, and OpenSearch-exported counts |
 | Findings / Sitemap / Proxy WS historic snapshots | `[SnapshotExport] Findings:` / `Sitemap:` / `Proxy WebSocket: snapshot complete` | Snapshot captured vs written vs exported; zero failures on a clean run |
 | Sitemap scope/dedupe | `[SnapshotExport] Sitemap: backlog filters:` | How many site-map rows were seen, exported, skipped for scope, or skipped as duplicates within the run |
@@ -62,7 +64,8 @@ Findings startup summaries also reconcile **seen vs exported** issue counts, inc
 
 - When spill, queue-drop, or retry-capacity pressure occurs, `[TrafficExportQueue]` and `[OpenSearchRetry]` emit throttled **Overflow summary** lines (first event immediately, then cumulative reason keys and queue/spill context about every 30 seconds) instead of one line per document. Under deliberate pressure or outage, expect those summaries — not thousands of per-document warnings.
 - When **Traffic Spill** is **Full**, Log warns that **new live traffic is rejected** so the earliest backlog is preserved (not drop-oldest-on-spill-reject).
-- A chunk flush exception logs `[SnapshotExport] Chunk flush failed for <index>` and counts the chunk as failed instead of aborting the whole snapshot run. A flush-slot watchdog (~**120 s**) can cancel a stuck snapshot flush slot and `enqueue_retry` the cancelled chunk.
+- A chunk flush exception logs `[SnapshotExport] Chunk flush failed for <index>` and counts the chunk as failed instead of aborting the whole snapshot run. A flush-slot watchdog warns after ~**120 s**, but does not abandon a live request: the snapshot waits for the transport timeout/retry outcome so one layer owns indexing and retry accounting. **Stop** still cancels active run work.
+- Historic startup lanes yield only after a completed `SnapshotExportEngine` slice. The ~15 s target adjusts the next item allowance; it never cancels an in-flight database request to enforce a deadline.
 
 ## Amazon OpenSearch signals
 
@@ -75,6 +78,8 @@ When the database destination is **Amazon OpenSearch**, these Log-panel lines ar
 | `Soft outage cleared: destination reachable` | Soft outage ended after successful reachability / meaningful payload or retry-drain progress (not exporter log/stats singles alone). |
 | `Bulk capacity pressure:` / `Bulk item capacity pressure:` | HTTP `429`/`502`/`503`/`504`, transport timeout-style failures, or per-item `circuit_breaking` / throttled on HTTP `200`. |
 | `Snapshot flush slot wait: ... waitedMs=...` (**INFO**, waits ≥ 1 s) | Snapshot senders blocked because in-flight flush slots are busy — usual cause of a multi-tens-of-seconds throughput chart gap. |
+| `Snapshot flush slot watchdog: ... action=await_transport_outcome` (**WARN**, ~120 s) | A live request is unusually slow. The snapshot keeps waiting for the transport-owned timeout/retry result instead of cancelling independently and risking duplicate outcome accounting. |
+| `[StartupExport] ... slice lane=... elapsedMs=... nextTarget=... reason=...` (**INFO**) | One completed adaptive startup slice. `grow`, `shrink`, `shrink_fast`, `hold`, `hold_no_bytes`, and clamp reasons explain the next per-lane item allowance. `shrink_fast` means a completed, byte-producing slice exceeded the wall-time target by at least 3x, so the next allowance moved directly to the predicted lower target. |
 | `Bulk HTTP response received: ... elapsedMs=...` (**INFO** when ≥ 5 s) | Slow Amazon bulk that held a flush slot; correlate with requestId and chart gaps. |
 | `Amazon bulk pressure applied: ...` | Adaptive byte budget / in-flight flush serialization after rate-limit pressure (Amazon starts near **1 MiB**, floor **512 KiB**, grows toward **5 MiB**). |
 | `Amazon capacity symptom (client-observed): ...` | Throttled WARN after capacity HTTP status or transport failure (CloudWatch verify hint). |
@@ -90,6 +95,7 @@ A long gap on the Stats throughput chart during remote Database export is usuall
 - Immense term / `ignore_above` — `immense_term_rejected`
 - Nested document limit — `nested_document_limit_exceeded`
 - Permanent drops — grep `[PERMANENT]`; `permanent_drops`
+- Maximum-fit rejection - `Permanently rejected search document that cannot fit the absolute bulk ceiling`. One **ERROR** is emitted per affected search document with index/index key, stable operation ID, full request URL (including query string), original bytes, smallest fitted bytes, the **5 MiB** absolute ceiling, and reason `max_fit_exceeded`. The Files copy remains unchanged.
 
 Symptom routing: [Reference — Troubleshooting](Reference#troubleshooting).
 
@@ -107,16 +113,17 @@ All index pushes go through [IndexingRetryCoordinator](https://github.com/Anomal
 
 - **Single-doc (traffic, settings, exporter):** One attempt; on failure offer to per-index queue. No blocking on HTTP thread.
 - **Bulk (findings, sitemap):** Up to 3 attempts with exponential backoff; then queue failed items only (from BulkResponse).
+- **Retry fidelity and size classification:** The centrally byte-bounded retry queue keeps the original `PreparedExportDocument`. Each send derives a search-only fitted copy, preserving the original for later recovery attempts and the Files sink. If the live budget shrinks while a bulk waits in the offered-load governor, the sender re-fits and re-splits the derived search copies before HTTP instead of reporting a transport failure. A document that misses only the current adaptive budget remains transient; one that still cannot fit the absolute **5 MiB** ceiling is a deterministic `max_fit_exceeded` Permanent Drop and is not re-queued forever.
 - **Capacity pressure (soft outage):**
     - **Triggers** — HTTP `429`/`502`/`503`/`504`, timeout / failed-to-respond transport failures, and per-item `circuit_breaking` / throttled results (even on HTTP `200`) on prepared and chunked bulk paths. Classified as transient **CAPACITY**.
     - **Shared cooldown** — Recorded by the response handler without sleeping on the HTTP connection; the next bulk send waits once. Escalates **5s → 15s → 30s → 60s** (honors `Retry-After` up to 60s).
     - **Soft outage behaviour** — Database destination stays **enabled**; export paces and drains retries. Only AUTH (`401`/`403`) and hard config failures auto-disable + forced-stop.
     - **Batch / recovery** — `BatchSizeController` shrinks the next batch on failure. Chunked live-traffic bulks that fail after draining the in-memory queue hand failed prepared documents to `IndexingRetryCoordinator` (same path as snapshot prepared bulks).
-    - **Shared AIMD (all search destinations)** — Adaptive bulk byte budget (Amazon starts near **1 MiB**, others near **5 MiB**; floor **512 KiB**, toward **5 MiB**); snapshot in-flight flushes may move among **1 / 2 / 3**. Cooldown waits ≥ 1 s log INFO (`Waiting N ms for shared bulk rate-limit cooldown...`). Stop-path cooldown waits are capped at **2 s**. Capacity-symptom WARNs on Amazon include a CloudWatch verify hint. Line catalog: [Amazon OpenSearch signals](#amazon-opensearch-signals).
+    - **Shared AIMD (all search destinations)** - Every adaptive destination starts near **1 MiB** with one snapshot flush in flight. Healthy completed bulks can grow toward **5 MiB** and **1 / 2 / 3** in-flight snapshot flushes; hard pressure floors the budget near **512 KiB** and serializes flushes. Cooldown waits ≥ 1 s log INFO (`Waiting N ms for shared bulk rate-limit cooldown...`). Stop-path cooldown waits are capped at **2 s**. Capacity-symptom WARNs on Amazon include a CloudWatch verify hint. Line catalog: [Amazon OpenSearch signals](#amazon-opensearch-signals).
 - **Bounded queue:** Per-index cap (e.g. 10k docs); when full, reject new docs and record drop counters.
 - **Overflow summaries:** Throttled panel lines — [Pressure and overflow](#pressure-and-overflow-lines).
 - **Drain thread:** Daemon every 5s (or 30s in outage); batch size is **adaptive** ([Contributor Guide - Adaptive batch size](Contributor-Guide#adaptive-batch-size-implementation)); on success updates ExportStats.
 - **Classic outage (unreachable):** When health probes see the destination as unreachable (not soft capacity pressure), docs still queue; log once then throttle probes; clear when reachable and the queue drains. Soft outage vs AUTH classification is under **Capacity pressure** above — AUTH can disable Database; capacity gateway timeouts do not.
-**Start flow:** On Start, upstream OpenSearch, Elasticsearch, and Amazon OpenSearch run a preflight connection test, create selected indexes explicitly before any documents are pushed, then use shared bulk HTTP paths for indexing. Amazon OpenSearch IAM requests are SigV4-signed with `es` for hosted/domain endpoints and `aoss` for serverless/collection endpoints. This keeps mappings stable before export begins. OpenSearch Dashboards or Kibana Discover may still hit highlighting limits on very large body fields. If index creation fails, the UI reverts to stopped.
+**Start flow:** On Start, upstream OpenSearch, Elasticsearch, and Amazon OpenSearch run a preflight connection test, create selected indexes explicitly before any documents are pushed, then use shared bulk HTTP paths for indexing. Existing indexes are accepted when their deployment-relevant shard, replica-allocation, and refresh settings match the current bundled settings; a confirmed mismatch fails Start without modifying or deleting the index. When a least-privilege principal receives HTTP 401/403 specifically on the optional `_settings` read, Log warns that compatibility was not verified and Start continues. Amazon OpenSearch IAM requests are SigV4-signed with `es` for hosted/domain endpoints and `aoss` for serverless/collection endpoints. This keeps mappings stable before export begins. OpenSearch Dashboards or Kibana Discover may still hit highlighting limits on very large body fields. If index creation or a completed compatibility validation fails, the UI reverts to stopped.
 
 **If you see body-field mapping parse errors:** The index may have been created under an older extension version. Delete the affected index and **Start** again so **Start** recreates it with current bundled mappings. Body shape (`body.b64`, optional `body.text`): [Config Panel — Body Content-Encoding](Config-Panel#body-content-encoding-decompression-llm-oriented-export).
