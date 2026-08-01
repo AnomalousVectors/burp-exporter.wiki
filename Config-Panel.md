@@ -295,8 +295,14 @@ In-app **Auth type** dropdown tooltips list vendor documentation as plain text (
 | **IAM SigV4 — Profile** | [Signing HTTP requests to Amazon OpenSearch Service](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/managedomains-signing-service-requests.html)                                                                                    |
 | **IAM SigV4 — Static**  | Same signing doc as Profile                                                                                                                                                                                                                               |
 | **Basic**               | [Fine-grained access control](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/fgac.html), [OpenSearch Dashboards on Amazon OpenSearch Service](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/dashboards.html) |
-| **None**                | [Signing HTTP requests to Amazon OpenSearch Service](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/managedomains-signing-service-requests.html)                                                                                    |
+| **None**                | Unsigned data-plane requests; deployment context below                                                                                                                                                                                                    |
 
+
+##### When Amazon OpenSearch `None` is appropriate
+
+`None` sends no authentication header. It is a specialized option for a Hosted domain whose data plane intentionally accepts unsigned requests because access is enforced outside OpenSearch—for example, a VPC-only or tightly IP-restricted deployment using network trust, or an upstream reverse proxy that accepts the connection and injects/signs the credentials used toward Amazon OpenSearch.
+
+`None` does **not** configure a forward proxy, provide custom proxy headers or cookies, or bypass IAM/fine-grained access control. If the reverse proxy expects Basic, bearer, API-key, or client-certificate authentication from Burp Exporter, select that matching auth type instead. Amazon OpenSearch Serverless always requires IAM SigV4, and AWS service configuration API calls remain signed even when the selected data-plane auth type is `None`.
 
 
 
@@ -336,7 +342,8 @@ OpenSearch, Amazon OpenSearch, and Elasticsearch each show only the credential f
 - When a Static session token or Bearer token field is non-empty, the Config UI shows an inline elevated-risk warning; Test Connection / Start emit a non-blocking WARN (export is not aborted).
 - Field tooltips note that expired credentials can cause push failures, retry/outage handling, and — when the live traffic in-memory queue is full — spill files under `{java.io.tmpdir}/burp-exporter/spill` (spill is the general backlog overflow path, not unique to auth expiry).
 - API key TTL and certificate expiry are not specially warned; use credentials that outlast a typical engagement (days to a few weeks).
-- Mid-run HTTP 401/403 bulk failures log an authentication-rejected hint. After repeated failures, a health check can disable the database destination (Files continue when enabled); status/log text tells you to update credentials then Stop and Start.
+- Mid-run HTTP 401/403 bulk failures log an authentication-rejected hint. After repeated failures, Database enters **Authorization Recovery** instead of disabling the destination or stopping the run. Database sends and snapshot production pause, queued retry documents remain retained, and automatic probes retry with increasing backoff. Files continue normally when enabled.
+- After authorization returns, the exporter revalidates selected index settings and mappings. If the cluster UUID changed or selected indexes had to be recreated, it replays reproducible Settings, Findings, Sitemap, Proxy History, and historic Proxy WebSocket snapshots to Database only; Files are not duplicated. Live traffic and retained retries then resume.
 - If an Amazon endpoint does not clearly indicate hosted (`.es.`) or serverless (`.aoss.`), Test Connection posts a status message and reveals a **Deployment type** selector that flashes red once before settling to a subtle red border.
 
 
@@ -411,7 +418,7 @@ Import applies recognized settings and lists skipped items when any of these app
 
 **Import Config** — Applies non-secret settings from a JSON file and lists skipped unknown keys in the status bar and Log panel.
 
-**Start** - Validates index naming and destinations, creates indexes, runs startup snapshots for selected sources, and starts live reporters for the run. If a selected index already exists, Start compares its live shard, replica-allocation, and refresh settings with the settings retained for the selected deployment. A confirmed incompatible index fails Start without changing or deleting data; correct its settings or delete/recreate it, then Start again. If a least-privilege database principal can use the index but receives HTTP 401/403 specifically when reading `_settings`, Log warns and Start continues without that optional compatibility check.
+**Start** - Validates index naming and destinations, creates indexes, runs startup snapshots for selected sources, and starts live reporters for the run. If a selected index already exists, Start compares its live shard, replica-allocation, refresh settings, and required mapping fields with the bundled index definition. Extra dynamically discovered mapping fields are allowed. A confirmed incompatible index fails Start without changing or deleting data; correct it or delete/recreate the index, then Start again. If a least-privilege database principal can use the index but receives HTTP 401/403 specifically when reading `_settings`, Log warns and Start continues without the optional settings/mapping compatibility check.
 
 **Stop** — First click starts a **graceful stop**: export stops accepting new work immediately (indicator **Stopping**; status shows queued traffic, spill, and retries). Shutdown aims for about a **20 second** wall-clock budget: finish the in-flight traffic bulk, stop periodic reporters, clear queued traffic and spill, drain retries when the database is enabled (Stop-path cooldown waits capped at **2 seconds**), push final exporter stats, log a session stop summary (with OpenSearch counts when the database is still active), then close connection pools and return to **Stopped**. Retries still undrained at the deadline become **Permanent Drops** in the Stop summary (not silent loss). Cancelled pushes log at TRACE and do not add to failure counters.
 

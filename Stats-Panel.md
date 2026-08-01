@@ -54,14 +54,14 @@ First Misc Stats section (product label **Overview**; older docs said **Global**
 | Row | Meaning | Color |
 | --- | ------- | ----- |
 | **Export Running** | Whether export is currently running. | **Yes** green / **No** red |
-| **Soft Outage** | `Yes` while gateway/timeout/`429`-class pressure is pacing export via the shared cooldown and retry drain. The database destination stays **enabled** (unlike auth `401`/`403`, which disable it). Clears after meaningful payload / retry-drain progress — **not** from exporter log/stats singles alone. Soft Outage / hard cooldown can pause non-final exporter pushes. | **Yes** yellow / **No** green |
+| **Soft Outage** | `Yes` while gateway/timeout/`429`-class pressure is pacing export via the shared cooldown and retry drain. The database destination stays **enabled**. Repeated auth `401`/`403` uses the separate **Authorization Recovery** state. Clears after meaningful payload / retry-drain progress - **not** from exporter log/stats singles alone. Soft Outage / hard cooldown can pause non-final exporter pushes. | **Yes** yellow / **No** green |
 | **Database Exported Size** | Total bytes successfully exported to the search database this run (shown when Database is enabled). | Default font |
 | **Files Exported Size** | Total bytes successfully written to the files destination this run (shown when Files is enabled). | Default font |
 | **Traffic Spill Status** | Live-traffic overflow valve: **Ready** (empty), **In use** (holds backlog), **Full** (cannot accept more; new live traffic rejected so earliest backlog is kept). Complements Soft Outage across all search destinations. | **Ready** / **In use** default font; **Full** red |
 
 ### Database Session
 
-When a database destination is active, **Database Session** summarizes run-level delivery and recovery. **Count Basis** states that the live card, Database Counts table, and **Copy** output use in-process session counters; the Stop `search_counts` log uses final database `_count` values. **Permanent Drops** remains the authoritative total; **Permanent Drop Reasons** provides its stable reason breakdown as `reason=count` values:
+When a database destination is active, **Database Session** summarizes run-level delivery and recovery. **Authorization Recovery** shows `No` when normal, or the pause duration, retained retry backlog, and next automatic probe while repeated HTTP 401/403 responses are being recovered without stopping the run. **Count Basis** states that the live card, Database Counts table, and **Copy** output use in-process session counters; the Stop `search_counts` log uses final database `_count` values. **Permanent Drops** remains the authoritative total; **Permanent Drop Reasons** provides its stable reason breakdown as `reason=count` values:
 
 | Reason key | Meaning |
 | ---------- | ------- |
