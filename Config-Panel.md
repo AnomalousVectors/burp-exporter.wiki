@@ -44,7 +44,7 @@ Top Config card. Checkboxes (with `+` expanders where sub-options exist):
 
 ### Repeater Tabs (best-effort startup snapshot)
 
-**Repeater Tabs** is not the same as **Repeater**. It captures a **one-time snapshot** of the Repeater tabs you have open when you press **Start** — not live traffic. For sends you make after export is running, enable **Repeater** under Traffic as well.
+**Repeater Tabs** is not the same as **Repeater**. It captures a **one-time snapshot** of the Repeater tabs you have open when you press **Start** - not live traffic. Live sends after export starts are represented when **Repeater** is also enabled under Traffic.
 
 Burp's Montoya API does not expose a first-class Repeater tabs list, so this path is **best-effort** by design. The exporter combines three capture mechanisms:
 
@@ -64,14 +64,14 @@ Captured pairs are cached for the extension session, de-duplicated per run, and 
 **What to expect in the Log panel**
 
 - `[StartupExport] Repeater Tabs:` — startup walk scheduled and session opened.
-- `[SnapshotExport] Repeater Tabs:` — per-pass capture / export counts when the walk completes.
+- `[SnapshotExport] Repeater Tabs:` - per-pass capture and delivery counts. A `capture complete` line with `delivery_pending=true` means Burp tab discovery has finished while queued destination delivery is still settling. The aggregate Traffic startup completion line refreshes those counters before reporting the final reconciled totals.
 - TRACE `[RepeaterTabs]` lines — per-tab capture decisions (useful when tab metadata is missing or ambiguous).
 
 Repeater Tabs startup captures do **not** appear in the `[LiveTraffic]` summary on **Stop** — that line is for live tool traffic only.
 
 ### Repeater metadata troubleshooting
 
-Explain Repeater trace fields this way:
+Repeater trace fields:
 
 - `startupSession` ties one Repeater Tabs startup walk together across its scheduling, per-tab observations, and pass summaries. It helps separate one Start cycle from another in long logs.
 - `metadataSource` explains which signal won:
@@ -147,7 +147,7 @@ Schema source for contributors: [opensearch/mappings](https://github.com/Anomalo
 
 No cluster yet? [OpenSearch wiki — Home](https://github.com/AnomalousVectors/opensearch/wiki) (Docker, password, TLS). **Trust pinned certificate** uses stack `root-ca.pem`: [TLS certificates](https://github.com/AnomalousVectors/opensearch/wiki#tls-certificates).
 
-Enable **Files** and/or **Database** (OpenSearch, Amazon OpenSearch, or Elasticsearch). Only one database destination is active at a time. Hover path, format, disk limits, auth, and TLS fields for detail.
+Available destinations are **Files**, **Database** (OpenSearch, Amazon OpenSearch, or Elasticsearch), or both. One database destination is active at a time. Path, format, disk-limit, auth, and TLS labels provide additional detail on hover.
 
 **Test Connection** sits under the Database block (visible when a database destination is selected). It probes the current URL and in-memory credentials; Amazon OpenSearch may prompt for Deployment type when the endpoint cannot be auto-detected.
 
@@ -163,7 +163,7 @@ When **Database** targets a **non-local** endpoint (Amazon OpenSearch, a remote 
 2. **Stats histograms** — throughput charts often lull or go quiet during shared cooldowns, flush-slot waits, or soft outage. That is intentional pacing, not a hung export. Correlate long gaps with Misc Stats **Peak Cooldown Wait (ms)** and **Peak Flush Slot Wait (ms)** under [Database Run Peaks](Stats-Panel#database-run-peaks).
 3. **Failures** vs **Recovered Failures** - the main catch-up signal. **Failures** can climb while the destination is under pressure; **Recovered Failures** rises as the retry drain succeeds.
 
-Resource limits on the destination are handled as gracefully as possible: shared backoff/cooldown, smaller bulks, soft outage, and retry queues — instead of hammering a struggling cluster. Shared AIMD capacity control applies across OpenSearch, Amazon OpenSearch, and Elasticsearch. The endpoint may take a while to accept traffic again. **No action is required** on your part while Config still shows Running and the exporter is pacing.
+Resource limits on the destination are handled as gracefully as possible: shared backoff/cooldown, smaller bulks, soft outage, and retry queues — instead of hammering a struggling cluster. Shared AIMD capacity control applies across OpenSearch, Amazon OpenSearch, and Elasticsearch. The endpoint may take a while to accept traffic again. While Config still shows Running, the exporter remains active and continues pacing toward recovery.
 
 Every adaptive search destination starts conservatively near a **1 MiB** bulk budget with one snapshot flush in flight. Healthy completed bulks can grow toward **5 MiB** and up to three in-flight snapshot flushes; hard `429`/`502`/`503`/`504` or transport pressure immediately floors the budget near **512 KiB** and serializes flushes until healthy progress is re-established.
 
@@ -189,7 +189,7 @@ Auth failures (`401`/`403`) are different: repeated failures pause Database in *
 
 #### File-only fallback
 
-After a few **Stop** / **Start** retries, if **Failures** still will not close with **Recovered Failures** (especially on Amazon or other remote clusters under sustained pressure), disable **Database**, enable **Files** with **NDJSON** only (not JSONL), and export again. Running Files alone avoids adding load to the pressured Database destination. Upload when the cluster has headroom ([Formats](#formats), [Manual Bulk API upload](#manual-bulk-api-upload)).
+After a few **Stop** / **Start** recovery cycles, a remaining gap between **Failures** and **Recovered Failures** can be handled with a Files-only **NDJSON** run (JSONL is not a Bulk API format). This path avoids adding export load to a pressured Database destination and leaves upload timing and request sizing for a period when the cluster has headroom ([Formats](#formats), [Manual Bulk API upload](#manual-bulk-api-upload)).
 
 #### Amazon OpenSearch on AWS EC2
 
@@ -197,7 +197,7 @@ Tested on **t3.small.search**. Under capacity pressure the exporter paces via so
 
 ### Formats
 
-Choose one format per run:
+Each run uses one file format:
 
 - **NDJSON** (`.ndjson`) - Bulk API-compatible output. Each document is two lines: an `index` action carrying a client-generated `_id`, then the document body. Re-sending the same file uses the same IDs; a later export run creates new operation IDs and appends new pairs.
 - **JSONL** (`.jsonl`) - local analysis output: one JSON object per line with no bulk action metadata. It is not directly accepted by the Bulk API.
@@ -216,7 +216,7 @@ For a successful upload:
 - The Bulk API response-level `errors` field and item errors report ingestion problems; `_count` and a spot `_search` provide destination-side validation.
 - Large files can be divided into smaller requests to fit service or proxy limits. Vendor examples often use small files, and managed services publish separate production batching and request-size guidance.
 
-Use the documentation for the destination being operated:
+Destination-specific references:
 
 - [OpenSearch Bulk API](https://docs.opensearch.org/latest/api-reference/document-apis/bulk/) - NDJSON shape, final newline, `Content-Type`, `--data-binary`, item errors, and request options.
 - [Amazon OpenSearch Service: Upload data for indexing](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/gsgupload-data.html) - introductory file upload with fine-grained Basic authentication; explicitly scoped to small test data.
@@ -258,7 +258,7 @@ In-app **Auth type** dropdown tooltips list vendor documentation as plain text (
 
 `None` sends no authentication header. It is a specialized option for a Hosted domain whose data plane intentionally accepts unsigned requests because access is enforced outside OpenSearch—for example, a VPC-only or tightly IP-restricted deployment using network trust, or an upstream reverse proxy that accepts the connection and injects/signs the credentials used toward Amazon OpenSearch.
 
-`None` does **not** configure a forward proxy, provide custom proxy headers or cookies, or bypass IAM/fine-grained access control. If the reverse proxy expects Basic, bearer, API-key, or client-certificate authentication from Burp Exporter, select that matching auth type instead. Amazon OpenSearch Serverless always requires IAM SigV4, and AWS service configuration API calls remain signed even when the selected data-plane auth type is `None`.
+`None` does **not** configure a forward proxy, provide custom proxy headers or cookies, or bypass IAM/fine-grained access control. A reverse proxy that expects Basic, bearer, API-key, or client-certificate authentication is represented by the corresponding auth type. Amazon OpenSearch Serverless accepts IAM SigV4, and AWS service configuration API calls remain signed even when the selected data-plane auth type is `None`.
 
 
 
@@ -281,6 +281,8 @@ In-app **Auth type** dropdown tooltips list vendor documentation as plain text (
 - **Elastic Cloud Serverless** — API key / Bearer only.
 - **Hosted Amazon OpenSearch** (`.es.`), self-hosted OpenSearch, upstream OpenSearch, and hosted Elasticsearch — full auth set per destination (including **Basic** where the cluster supports it).
 
+For Amazon OpenSearch Serverless, index setup adapts the bundled `5s` refresh interval to the service minimum of `10s`. Other deployments retain the bundled value. Start also reads one Serverless index inventory before creating selected indexes, which avoids expected not-found probes for indexes that are not present yet.
+
 OpenSearch, Amazon OpenSearch, and Elasticsearch each show only the credential fields relevant to the selected auth type. **Test Connection** appears on the selected database row only.
 
 ### Credential and TLS field layout
@@ -292,12 +294,12 @@ OpenSearch, Amazon OpenSearch, and Elasticsearch each show only the credential f
 ### Credential lifetime and mid-run auth failures
 
 - **IAM SigV4 — Profile** re-resolves credentials on every signed request. Temporary credentials renew when the AWS profile is SSO, assume-role, or `credential_process` and the SDK refresh succeeds. AWS shared-config / SSO / role chains can refresh without pasting a new session token.
-- **IAM SigV4 — Static** with a session token does **not** renew. Prefer Profile (or Static keys with Session Token blank) for multi-day or unattended Amazon runs.
-- **Bearer tokens** (OpenSearch / Elasticsearch) are the same short-lived paste class. Prefer API key (when available) or Basic instead of Bearer for long runs.
+- **IAM SigV4 - Static** with a session token does **not** renew. Profile, or Static keys with Session Token blank, are better suited to multi-day or unattended Amazon runs.
+- **Bearer tokens** (OpenSearch / Elasticsearch) are the same short-lived paste class. API key, when available, or Basic generally suits longer runs.
 - Burp does **not** implement STS AssumeRole auto-refresh.
 - When a Static session token or Bearer token field is non-empty, the Config UI shows an inline elevated-risk warning; Test Connection / Start emit a non-blocking WARN (export is not aborted).
 - Field tooltips note that expired credentials can cause push failures, retry/outage handling, and — when the live traffic in-memory queue is full — spill files under `{java.io.tmpdir}/burp-exporter/spill` (spill is the general backlog overflow path, not unique to auth expiry).
-- API key TTL and certificate expiry are not specially warned; use credentials that outlast a typical engagement (days to a few weeks).
+- API key TTL and certificate expiry are not specially warned. Credentials that outlast the expected engagement reduce the chance of an authorization pause.
 - Mid-run HTTP 401/403 bulk failures log an authentication-rejected hint. After repeated failures, Database enters **Authorization Recovery** instead of disabling the destination or stopping the run. Database sends and snapshot production pause, queued retry documents remain retained, and automatic probes retry with increasing backoff. Files continue normally when enabled.
 - After authorization returns, the exporter revalidates selected index settings and mappings. If the cluster UUID changed or selected indexes had to be recreated, it replays reproducible Settings, Findings, Sitemap, Proxy History, and historic Proxy WebSocket snapshots to Database only; Files are not duplicated. Live traffic and retained retries then resume.
 - If an Amazon endpoint does not clearly indicate hosted (`.es.`) or serverless (`.aoss.`), Test Connection posts a status message and reveals a **Deployment type** selector that flashes red once before settling to a subtle red border.
@@ -374,7 +376,7 @@ Import applies recognized settings and lists skipped items when any of these app
 
 **Import Config** — Applies non-secret settings from a JSON file and lists skipped unknown keys in the status bar and Log panel.
 
-**Start** - Validates index naming and destinations, creates indexes, runs startup snapshots for selected sources, and starts live reporters for the run. If a selected index already exists, Start compares its live shard, replica-allocation, refresh settings, and required mapping fields with the bundled index definition. Extra dynamically discovered mapping fields are allowed. A confirmed incompatible index fails Start without changing or deleting data; correct it or delete/recreate the index, then Start again. If a least-privilege database principal can use the index but receives HTTP 401/403 specifically when reading `_settings`, Log warns and Start continues without the optional settings/mapping compatibility check.
+**Start** - Validates index naming and destinations, creates indexes, runs startup snapshots for selected sources, and starts live reporters for the run. If a selected index already exists, Start compares its live shard, replica-allocation, refresh settings, and required mapping fields with the bundled index definition. Extra dynamically discovered mapping fields are allowed. A confirmed incompatible index fails Start without changing or deleting data. The next Start can proceed after the settings are aligned or the index is recreated. If a least-privilege database principal can use the index but receives HTTP 401/403 specifically when reading `_settings`, Log warns and Start continues without the optional settings/mapping compatibility check.
 
 **Stop** — First click starts a **graceful stop**: export stops accepting new work immediately (indicator **Stopping**; status shows queued traffic, spill, and retries). Shutdown aims for about a **20 second** wall-clock budget: finish the in-flight traffic bulk, stop periodic reporters, clear queued traffic and spill, drain retries when the database is enabled (Stop-path cooldown waits capped at **2 seconds**), push final exporter stats, validate selected file artifacts, log file-count and Misc Stats session summaries, close destination connection pools, and return to **Stopped**. Stop does **not** call database `_refresh` or `_count`; database totals remain available in the destination and the UI/Copy surfaces use session counters. Retries still undrained at the deadline become **Permanent Drops** in the Stop summary (not silent loss). Cancelled pushes log at TRACE and do not add to failure counters.
 

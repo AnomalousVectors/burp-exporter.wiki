@@ -26,7 +26,7 @@ Scrollable log with **level** filter (includes **TRACE**), **search**, and toolb
 
 ## Run health
 
-Use Log together with [Stats Panel](Stats-Panel) to judge whether a run is caught up:
+Log and [Stats Panel](Stats-Panel) together show whether a run is caught up:
 
 | Signal | Where | Meaning |
 | ------ | ----- | ------- |
@@ -34,14 +34,14 @@ Use Log together with [Stats Panel](Stats-Panel) to judge whether a run is caugh
 | Push failures | Stats **Failures** vs **Recovered Failures** | **Failures** counts failed database pushes and does not decrease on later success; **Recovered Failures** tracks retry-drain successes |
 | Retry activity | Log filter **TRACE** | **DEBUG** per retry drain push; **INFO** when a retry fails or recovers |
 
-**Remote / non-local Database destinations:** Keep **WARN** and **ERROR** visible (capacity pressure, soft outage, shared cooldown). Operator wait / no-action rules: [Config - Monitoring remote database exports](Config-Panel#monitoring-remote-database-exports). Line catalog: [Amazon OpenSearch signals](#amazon-opensearch-signals).
+**Remote / non-local Database destinations:** **WARN** and **ERROR** provide the clearest view of capacity pressure, soft outage, and shared cooldown. Runtime interpretation: [Config - Monitoring remote database exports](Config-Panel#monitoring-remote-database-exports). Line catalog: [Amazon OpenSearch signals](#amazon-opensearch-signals).
 
 
 ## Files integrity and Stop lines
 
 A Files run logs whether each selected output was created or opened for append, including its baseline size. The normalized export directory is locked for the run so another exporter process cannot write there concurrently. Transient append failures can be retried only after a partial append is rolled back; File Counts / Copy expose Retry Attempts.
 
-On graceful **Stop**, look for these phases: clearing queued traffic, draining retries when applicable, pushing final exporter stats, validating file artifacts, and closing destination connections. Final Files validation checks file identity and expected `baseline + appended` size. Deletion, replacement, truncation, or unexpected growth logs an error and leaves that artifact **Integrity: Failed**; healthy artifacts finish **Integrity: OK**.
+Graceful **Stop** reports these phases: clearing queued traffic, draining retries when applicable, pushing final exporter stats, validating file artifacts, and closing destination connections. Final Files validation checks file identity and expected `baseline + appended` size. Deletion, replacement, truncation, or unexpected growth logs an error and leaves that artifact **Integrity: Failed**; healthy artifacts finish **Integrity: OK**.
 
 Stop logs `file_counts` and `misc_stats` session summaries but does not call database `_refresh` or `_count`. A second Stop force-aborts remaining retry, final-stats, file-validation, and connection-close waits.
 
@@ -59,7 +59,7 @@ On **Start**, major export paths log completion totals you can use as a run chec
 
 Findings startup summaries also reconcile **seen vs exported** issue counts, including severity-filter skips.
 
-**Key takeaways:** Start with `[SnapshotExport]` and `[StartupExport]` completion lines when validating a run — they are the authoritative per-source totals. Startup traffic totals reconcile with per-source summaries (Repeater Tabs + Proxy WebSocket + Proxy History = aggregate).
+**Key takeaways:** `[SnapshotExport]` and `[StartupExport]` completion lines provide the authoritative per-source totals. A Repeater Tabs `capture complete` line may temporarily show `delivery_pending=true`; the aggregate Traffic completion line refreshes its delivery counters and reconciles Repeater Tabs + Proxy WebSocket + Proxy History.
 
 ## Periodic and live traffic lines
 
@@ -136,4 +136,4 @@ All index pushes go through [IndexingRetryCoordinator](https://github.com/Anomal
 - **Classic outage (unreachable):** When health probes see the destination as unreachable (not soft capacity pressure), docs still queue; log once then throttle probes; clear when reachable and the queue drains. Soft outage vs AUTH classification is under **Capacity pressure** above - AUTH pauses for automatic recovery; capacity gateway timeouts use shared pacing.
 **Start flow:** On Start, upstream OpenSearch, Elasticsearch, and Amazon OpenSearch run a preflight connection test, create selected indexes explicitly before any documents are pushed, then use shared bulk HTTP paths for indexing. Existing indexes are accepted when their deployment-relevant shard, replica-allocation, refresh settings, and required mapping fields match the bundled definition; extra dynamic mapping fields are allowed. A confirmed mismatch fails Start without modifying or deleting the index. When a least-privilege principal receives HTTP 401/403 specifically on the optional `_settings` read, Log warns that compatibility was not verified and Start continues. Amazon OpenSearch IAM requests are SigV4-signed with `es` for hosted/domain endpoints and `aoss` for serverless/collection endpoints. This keeps mappings stable before export begins. OpenSearch Dashboards or Kibana Discover may still hit highlighting limits on very large body fields. If index creation or a completed compatibility validation fails, the UI reverts to stopped.
 
-**If you see body-field mapping parse errors:** The index may have been created under an older extension version. Delete the affected index and **Start** again so **Start** recreates it with current bundled mappings. Body shape (`body.b64`, optional `body.text`): [Config Panel — Body Content-Encoding](Config-Panel#body-content-encoding-decompression-llm-oriented-export).
+**Body-field mapping parse errors:** The index may have been created under an older extension version. Recreating the affected index on the next **Start** applies the current bundled mappings. Body shape (`body.b64`, optional `body.text`): [Config Panel - Body Content-Encoding](Config-Panel#body-content-encoding-decompression-llm-oriented-export).

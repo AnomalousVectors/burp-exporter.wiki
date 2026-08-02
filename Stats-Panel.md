@@ -34,7 +34,7 @@ File Counts follows local artifact delivery: **Index**, **Written**, **Failures*
 
 **Failures** vs **Recovered Failures** - index totals are authoritative. **Failures** is a plain first-failure count of documents that reported a failed search push; it does not decrement on later success and is not a multi-round attempt counter (retry-drain re-pushes do not inflate it). **Recovered Failures** is later success via the retry drain (assumed while export is running). **Outstanding** is roughly `Failures - Recovered Failures - Permanent Drops - Retry Drops`. Queued, Recovered Failures, Retry Drops, and Permanent Drops then show the recovery path in chronological order; Misc Stats **Retry Attempts** counts drain re-pushes. Log emits DEBUG on each drain push and INFO when a drain push fails or recovers (recoveries may include `evidence=bulk_item_success`). Every Database Counts and File Counts column header has a tooltip. Traffic source subrows show route Failures and Recovered Failures when attributed; a dash on Recovered Failures means recoveries were index-only or ambiguous when session totals already balance.
 
-**Stuck with unrecovered failures?** Prefer a few **Stop** / **Start** retries after soft outage clears (see Misc Stats **Database Capacity** and [Log - Export retries](Log-Panel#export-retries-and-outage)). If the outstanding gap still will not close — especially on **Amazon OpenSearch** under sustained capacity pressure — switch to **Files (NDJSON) alone** (not JSONL; only NDJSON imports directly into OpenSearch). Do **not** add Files as a second destination while Database is under pressure. Details: [Config — File-only fallback](Config-Panel#file-only-fallback).
+**Unrecovered failures after pressure clears:** A few **Stop** / **Start** recovery cycles can allow retained retries to settle (see Misc Stats **Database Capacity** and [Log - Export retries](Log-Panel#export-retries-and-outage)). If the outstanding gap remains - especially on **Amazon OpenSearch** under sustained capacity pressure - a separate **Files-only NDJSON** run provides an importable fallback without adding more work to the pressured Database destination. Details: [Config - File-only fallback](Config-Panel#file-only-fallback).
 
 ## Misc Stats groups
 
@@ -47,7 +47,7 @@ Destination-gated visibility (current-run relevance):
 - **Both** when both destinations are selected.
 - **Traffic Spill** metrics (Overview **Traffic Spill Status** and the **Traffic Spill** detail group) show when live traffic export is relevant to the active sink(s).
 
-There is no operator pace knob. Shared AIMD capacity control applies to all search destinations. Do **not** treat "upgrade the instance" as required for the exporter to survive pressure — client backoff, spill, retry, and resume are the supported path.
+There is no operator pace control. Shared AIMD capacity control applies to all search destinations. Larger destination capacity can improve throughput, while client backoff, spill, retry, and resume are designed to preserve progress on constrained deployments.
 
 ### Overview
 
@@ -145,7 +145,7 @@ In-app Misc Stats tooltips cite Data Integrity guidance without clickable URLs. 
 
 **Reachable heap is not committed heap.** OpenJDK does not return committed heap to the OS once allocated. Misc Stats surfaces **Heap Used / Max** and off-heap buffer pools so Task Manager RSS can be reconciled without guessing. If Burp's RSS climbs while export is stopped, check Misc Stats first — those rows are quiet by design while idle.
 
-Use Misc Stats OpenSearch subgroups (Session, Traffic, Traffic Spill, Retry) before assuming a memory leak.
+Misc Stats OpenSearch subgroups (Session, Traffic, Traffic Spill, Retry) help distinguish retained export work from a memory leak.
 
 ## Stop reconciliation (Log panel lines)
 
@@ -172,9 +172,9 @@ Operator oddities seen on Amazon Hosted, Amazon Serverless, and stressed search 
 | **Failures** == **Recovered Failures** after a noisy run | Drain recovered; outstanding is zero even if both counters are large. |
 | Traffic sub-rows show `-` on Recovered | Recoveries were index-level / ambiguous while session totals already balance. |
 | Purple / exporter series on charts | Exporter `stats_snapshot` traffic — expected when **Exporter** is selected, not proxy HTTP volume. |
-| Permanent Drops after a second **Stop** | First Stop already drained/closed; avoid double-Stop panic — check whether drops are new or from the prior summary. |
+| Permanent Drops after a second **Stop** | The first Stop may already have drained and closed the run; the second summary can repeat prior totals rather than identify new drops. |
 
-Under Hosted/gateway collapse, flat histograms plus Soft Outage and Traffic Spill **Ready** / **In use** / **Full** are expected. A findings stall is cross-index fairness (no snapshot disk spill), not a missing findings overflow valve. Do **not** treat "upgrade the instance" / "buy more OCUs" as required for the exporter to survive pressure — client backoff, queue, and resume are the supported path. File-only catch-up: [Config — File-only fallback](Config-Panel#file-only-fallback).
+Under Hosted/gateway collapse, flat histograms plus Soft Outage and Traffic Spill **Ready** / **In use** / **Full** are expected. A findings stall reflects cross-index fairness (snapshot sources do not use disk spill), rather than a missing findings overflow path. Additional instance capacity or OCUs can improve throughput; client backoff, queueing, and resume provide the resilience path on constrained destinations. File-only catch-up: [Config - File-only fallback](Config-Panel#file-only-fallback).
 
 
 ## Export accounting and diff validation

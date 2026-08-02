@@ -27,7 +27,7 @@ Deep detail that does **not** map 1:1 to a single Config, Log, or Stats control.
 
 ## Data Integrity
 
-Use this section to answer the first question a Burp user has when an integrity log appears: **was raw data lost?** For Parameter Integrity entries, the normal answer is **no**: raw request/response evidence is preserved, and the exporter adjusted derived helper fields such as `request.parameters` to avoid indexing junk or misleading data. OpenSearch write/retry/drop entries are different; those can mean indexed documents are missing or delayed.
+This section helps answer the first question raised by an integrity log: **was raw data lost?** For Parameter Integrity entries, the normal answer is **no**: raw request/response evidence is preserved, and the exporter adjusted derived helper fields such as `request.parameters` to avoid indexing junk or misleading data. OpenSearch write/retry/drop entries are different; those can mean indexed documents are missing or delayed.
 
 #### Overview
 
@@ -38,7 +38,7 @@ Use this section to answer the first question a Burp user has when an integrity 
 
 #### Raw Evidence vs Derived Fields
 
-Use this distinction so logs that affect only a derived field are not mistaken for raw evidence loss:
+This distinction separates derived-field adjustments from raw evidence loss:
 
 - **Raw evidence:** Files preserve full `body.b64` and the captured length. Database documents normally do too; when search-only pressure fitting activates, `body.b64` can contain a retained prefix while `body.length` stays the original wire length and `body.truncated=true` marks the difference. For compressed HTTP bodies, optional `body.text` is the agent-readable decoded/decompressed view when the exporter can safely derive one.
 - **Derived text:** `body.text` is searchable and useful for LLM/agent workflows, but it is conditional. A missing `body.text` usually means the body was binary, unsupported, too risky to decode, or intentionally insight-gated.
@@ -50,13 +50,13 @@ Use this distinction so logs that affect only a derived field are not mistaken f
 
 Parameter integrity and related Log panel messages: [Parameter integrity messages](#parameter-integrity-messages).
 
-Burp-first triage:
+Burp-first triage questions:
 
 1. Is the host/endpoint in scope?
 2. Does the test depend on `request.parameters`, URL/query helpers, or another derived helper field?
-3. If no, stop; no OpenSearch query is needed.
-4. If yes, check the Stats row and the exact wiki anchor from the log line.
-5. Use OpenSearch drill-down only when the expected derived data may affect a finding or validation set.
+3. If not, the entry is usually informational and no OpenSearch query is needed.
+4. If it does, the Stats row and exact wiki anchor from the log line provide the next level of detail.
+5. OpenSearch drill-down can add evidence when the expected derived data may affect a finding or validation set.
 
 Severity policy: DEBUG for routine derived-field hygiene; WARN/ERROR when action may be needed. Full message catalog: [Parameter integrity messages](#parameter-integrity-messages).
 ##### OpenSearch write may be missing or delayed
@@ -200,7 +200,7 @@ Some traffic-controlled fields are useful as typed OpenSearch helpers, but Burp 
 
 When OpenSearch cannot parse one of those helper values, it indexes the rest of the document, keeps the original value in `_source`, and records the skipped helper in `_ignored`. This preserves the exporter's evidence-transport role: raw rows such as `response.headers` and `response.cookies.raw` remain available, while typed helper queries simply exclude malformed values.
 
-Use `_ignored` when investigating whether malformed helper values affected a query. OpenSearch 3.6 supports `exists` and exact `term` queries on `_ignored`, but not `terms` aggregations on that metadata field.
+The `_ignored` metadata field helps show whether malformed helper values affected a query. OpenSearch 3.6 supports `exists` and exact `term` queries on `_ignored`, but not `terms` aggregations on that metadata field.
 
 ```json
 {
@@ -279,7 +279,7 @@ Severity policy:
 
 `parameter_integrity_detail` documents use `event.type=parameter_integrity_detail` with `event.level=DEBUG` and include `event.data.category`, `event.data.phase`, `event.data.doc_count`, `event.data.unique_url_count`, `event.data.sample_urls`, `event.data.impact`, and Lucene query hints. Categories with useful full URL review also include chunked `event.data.urls` lists (`chunk` / `chunk_count`). `supplemental_added` records representative sample URLs only because the full list is usually not useful for manual validation.
 
-Use Lucene in OpenSearch Dashboards for consistency with API query-string searches. Use `_search` only when the wiki/Stats answer is not enough and the derived field matters.
+Lucene in OpenSearch Dashboards stays consistent with API query-string searches. The `_search` API can add detail when the Wiki or Stats answer is not enough and the derived field matters.
 
 #### Derived-field limitations / review when relevant
 
