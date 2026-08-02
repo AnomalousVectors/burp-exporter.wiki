@@ -81,8 +81,8 @@ When a search database destination is active, Misc Stats includes a **Database C
 
 | Row | Meaning |
 | --- | ------- |
-| **Bulk Byte Budget** | Current adaptive bulk payload ceiling shared by all search destinations. Each destination starts near **1 MiB**, floors near **512 KiB** under hard pressure, and can grow toward **5 MiB** after healthy completed bulks. |
-| **Snapshot Flush Cap** | How many snapshot bulk flushes may run in parallel — **1**, **2**, or **3** depending on shared AIMD health (drops under hard capacity pressure, restores when healthy). |
+| **Bulk Byte Budget** | Adaptive bulk payload ceiling shared by all search destinations. During export this is the live value; after **Stop** it retains the last active value from that run instead of displaying the controller's reset default. Each destination starts near **1 MiB**, floors near **512 KiB** under hard pressure, and can grow toward **5 MiB** after healthy completed bulks. |
+| **Snapshot Flush Cap** | How many snapshot bulk flushes may run in parallel - **1**, **2**, or **3** depending on shared AIMD health (drops under hard capacity pressure, restores when healthy). During export this is the live value; after **Stop** it retains the last active value from that run. |
 | **Snapshot Build-Ahead** | Current quantized bytes and permits reserved by prepared snapshot documents waiting for chunk assembly, against the fixed **64 MiB / 1,024-permit** envelope. It excludes active serialization and in-flight HTTP payloads. |
 | **Cooldown Remaining** | Time left on the shared capacity cooldown before the next bulk send (`-` when idle). |
 | **Pressure Streak** | Consecutive capacity events since the last successful bulk; drives cooldown escalation **5s → 15s → 30s → 60s**. |

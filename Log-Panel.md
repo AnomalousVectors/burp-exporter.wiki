@@ -89,7 +89,7 @@ When the database destination is **Amazon OpenSearch**, these Log-panel lines ar
 | `Bulk capacity pressure:` / `Bulk item capacity pressure:` | HTTP `429`/`502`/`503`/`504`, transport timeout-style failures, or per-item `circuit_breaking` / throttled on HTTP `200`. |
 | `Snapshot flush slot wait: ... waitedMs=...` (**INFO**, waits ≥ 1 s) | Snapshot senders blocked because in-flight flush slots are busy — usual cause of a multi-tens-of-seconds throughput chart gap. |
 | `Snapshot flush slot watchdog: ... action=await_transport_outcome` (**WARN**, ~120 s) | A live request is unusually slow. The snapshot keeps waiting for the transport-owned timeout/retry result instead of cancelling independently and risking duplicate outcome accounting. |
-| `[StartupExport] ... slice lane=... elapsedMs=... nextTarget=... reason=...` (**INFO**) | One completed adaptive startup slice. `grow`, `shrink`, `shrink_fast`, `hold`, `hold_no_bytes`, and clamp reasons explain the next per-lane item allowance. `shrink_fast` means a completed, byte-producing slice exceeded the wall-time target by at least 3x, so the next allowance moved directly to the predicted lower target. |
+| `[StartupExport] ... slice lane=... elapsedMs=... nextTarget=... reason=...` (**DEBUG**) | One completed adaptive startup slice. `grow`, `shrink`, `shrink_fast`, `hold`, `hold_no_bytes`, and clamp reasons explain the next per-lane item allowance. `shrink_fast` means a completed, byte-producing slice exceeded the wall-time target by at least 3x, so the next allowance moved directly to the predicted lower target. |
 | `Bulk HTTP response received: ... elapsedMs=...` (**INFO** when ≥ 5 s) | Slow Amazon bulk that held a flush slot; correlate with requestId and chart gaps. |
 | `Amazon bulk pressure applied: ...` | Adaptive byte budget / in-flight flush serialization after rate-limit pressure (Amazon starts near **1 MiB**, floor **512 KiB**, grows toward **5 MiB**). |
 | `Amazon capacity symptom (client-observed): ...` | Throttled WARN after capacity HTTP status or transport failure (CloudWatch verify hint). |
@@ -106,6 +106,7 @@ A long gap on the Stats throughput chart during remote Database export is usuall
 - Nested document limit — `nested_document_limit_exceeded`
 - Permanent drops — grep `[PERMANENT]`; `permanent_drops`
 - Maximum-fit rejection - `Permanently rejected search document that cannot fit the absolute bulk ceiling`. One **ERROR** is emitted per affected search document with index/index key, stable operation ID, full request URL (including query string), original bytes, smallest fitted bytes, the **5 MiB** absolute ceiling, and reason `max_fit_exceeded`. The Files copy remains unchanged.
+- Bulk response consistency - `Bulk response outcome mismatch` is a **WARN** emitted when a successful Bulk API response's top-level `errors` flag disagrees with its parsed item outcomes. The line includes the local `requestId`, index, reported flag, parsed failure count, and response item count for correlation with nearby HTTP diagnostics; it does not include the response body or credentials. Item-level outcomes remain the basis for export accounting.
 
 Symptom routing: [Reference — Troubleshooting](Reference#troubleshooting).
 
