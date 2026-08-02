@@ -26,6 +26,8 @@ While export is **stopped**, the dashboard refreshes on a reduced cadence (one-f
 
 Database Counts follows the delivery timeline from left to right: **Index**, **Exported**, **Failures**, **Queued**, **Recovered Failures**, **Retry Drops**, **Permanent Drops**, **Last Bulk (ms)**, **Last Error**. Traffic source subrows and the Total row use the same order.
 
+File Counts follows local artifact delivery: **Index**, **Written**, **Failures**, **Retry Attempts**, **Baseline**, **Appended**, **Final Size**, **Integrity**, **Last Append (ms)**, **Last Error**. **Baseline** is the run-start size, **Appended** is this run's committed output, and **Final Size** / **Integrity** become authoritative after Stop validation. **Last Append** measures append completion, not an explicit disk flush.
+
 **Run caught up?** Compare Log `[StartupExport]` / `[SnapshotExport]` completion lines (backlog done) with **Failures** vs **Recovered Failures** here (database caught up when they match, if retry recovery succeeds). See [Log Panel — Run health](Log-Panel#run-health).
 
 **Remote / non-local destinations:** Histogram lulls and **Failures** ahead of **Recovered Failures** are normal while soft outage / cooldown runs — watch [Database Capacity](#database-capacity) gauges. Operator wait / catch-up rules: [Config - Monitoring remote database exports](Config-Panel#monitoring-remote-database-exports).
@@ -61,7 +63,7 @@ First Misc Stats section (product label **Overview**; older docs said **Global**
 
 ### Database Session
 
-When a database destination is active, **Database Session** summarizes run-level delivery and recovery. **Authorization Recovery** shows `No` when normal, or the pause duration, retained retry backlog, and next automatic probe while repeated HTTP 401/403 responses are being recovered without stopping the run. **Count Basis** states that the live card, Database Counts table, and **Copy** output use in-process session counters; the Stop `search_counts` log uses final database `_count` values. **Permanent Drops** remains the authoritative total; **Permanent Drop Reasons** provides its stable reason breakdown as `reason=count` values:
+When a database destination is active, **Database Session** summarizes run-level delivery and recovery. **Authorization Recovery** shows `No` when normal, or the pause duration, retained retry backlog, and next automatic probe while repeated HTTP 401/403 responses are being recovered without stopping the run. **Count Basis** states that the live card, Database Counts table, **Copy** output, and Stop summaries use in-process session counters; Stop does not read database `_count` values back. **Permanent Drops** remains the authoritative total; **Permanent Drop Reasons** provides its stable reason breakdown as `reason=count` values:
 
 | Reason key | Meaning |
 | ---------- | ------- |
@@ -71,7 +73,7 @@ When a database destination is active, **Database Session** summarizes run-level
 | `destination_unavailable` | The configured database destination was unavailable or disabled before retry ownership could continue. |
 | `other` | A permanent lifecycle path not covered by the stable categories above. |
 
-The same reason summary appears in **Copy** output and the Stop `misc_stats` JSON. File documents are never shortened by search fitting.
+The same reason summary appears in **Copy** output and the Stop `misc_stats` JSON. File documents are never shortened by search fitting. **Body Truncations** counts unique database/search documents whose large fields were prefix-fitted, while **Body Truncations by Index** identifies the affected logical indexes. Stable operation IDs prevent retries or repeated fitting from inflating these totals.
 
 ### Database Capacity
 
@@ -81,6 +83,7 @@ When a search database destination is active, Misc Stats includes a **Database C
 | --- | ------- |
 | **Bulk Byte Budget** | Current adaptive bulk payload ceiling shared by all search destinations. Each destination starts near **1 MiB**, floors near **512 KiB** under hard pressure, and can grow toward **5 MiB** after healthy completed bulks. |
 | **Snapshot Flush Cap** | How many snapshot bulk flushes may run in parallel — **1**, **2**, or **3** depending on shared AIMD health (drops under hard capacity pressure, restores when healthy). |
+| **Snapshot Build-Ahead** | Current quantized bytes and permits reserved by prepared snapshot documents waiting for chunk assembly, against the fixed **64 MiB / 1,024-permit** envelope. It excludes active serialization and in-flight HTTP payloads. |
 | **Cooldown Remaining** | Time left on the shared capacity cooldown before the next bulk send (`-` when idle). |
 | **Pressure Streak** | Consecutive capacity events since the last successful bulk; drives cooldown escalation **5s → 15s → 30s → 60s**. |
 | **Soft Outage Entries** | How many times soft outage was entered this run (false → true). Resets on **Start**. |
@@ -112,6 +115,7 @@ Peak depths/waits observed during the current export run (reset on **Start**):
 | **Peak Retry Queue** | Highest retry-queue depth. |
 | **Peak Snapshot Chunk Target** | Highest snapshot chunk target. |
 | **Peak Snapshot Flush (ms)** | Longest completed single snapshot chunk flush wall time. This is not the cumulative flush time for an entire reporter backlog. |
+| **Peak Snapshot Build-Ahead** | Highest quantized bytes and permits reserved in the snapshot preparation queue this run; use it with the live value to verify the 64 MiB bound independently of the JVM heap chart. |
 | **Peak Cooldown Wait (ms)** | Longest shared capacity cooldown wait. Histogram gaps often match this or flush-slot waits. |
 | **Peak Flush Slot Wait (ms)** | Longest wait for a snapshot flush slot. At ~120 s the watchdog warns, but the snapshot continues waiting for the transport timeout/retry outcome; **Stop** still cancels active run work. |
 
@@ -145,12 +149,13 @@ Use Misc Stats OpenSearch subgroups (Session, Traffic, Traffic Spill, Retry) bef
 
 ## Stop reconciliation (Log panel lines)
 
-On **Stop**, the exporter logs compact JSON summaries with `[Stats] Session stop` prefixes for file counts, OpenSearch counts, and Misc Stats. These appear in the [Log panel](Log-Panel) even though they describe Stats.
+On **Stop**, the exporter first attempts one final `stats_snapshot` write when Database and Exporter are active. It then validates selected Files artifacts and logs compact `[Stats] Session stop` JSON for `file_counts` (when Files is selected) and `misc_stats`. There is no Stop `search_counts` entry and no database `_refresh` / `_count` readback.
 
-- **search_counts summary** - refreshes Database Counts **Exported** from live `_count` when the database is active; falls back to session counters with `count_warning` on failure. The JSON includes `count_source`, `session_exported_total`, and a `count_note` explaining that `_count` is collected after the final exporter `stats_snapshot`. Classic OpenSearch / hosted Amazon may call `_refresh` before `_count`. Destinations that reject refresh (`404`/`405`, including many Amazon Serverless paths) skip refresh and still `_count`.
-- **Final stats push** — one last `stats_snapshot` to the Exporter index when database export is active (`[Stats] Final exporter stats push: success.` or WARN on failure).
+- **File completion** - `file_counts` carries the same Written, Failures, Retry Attempts, Baseline, Appended, Final Size, Integrity, Last Append, and Last Error values shown in File Counts / Copy.
+- **Database completion** - Database Counts and Copy retain session counters. Destination-side totals remain queryable through that product's APIs after Stop.
+- **Final stats push** - one last `stats_snapshot` to the Exporter index when applicable (`[Stats] Final exporter stats push: success.` or WARN on failure).
 
-Compare Stats, Stop JSON, and `stats_snapshot`. `_count`: [OpenSearch — Working with indexed data](https://github.com/AnomalousVectors/opensearch/wiki/OpenSearch). Burp validation: [Data Integrity](Reference#data-integrity).
+Compare session counters and `stats_snapshot` when troubleshooting delivery. Destination `_count` is available separately when an operator needs destination-side validation; nested Lucene documents can inflate `_cat/indices` counts, while `_count` reports logical totals.
 
 ## Amazon OpenSearch search-destination FAQ
 
@@ -161,9 +166,8 @@ Operator oddities seen on Amazon Hosted, Amazon Serverless, and stressed search 
 | Quiet throughput charts, then a spike | **Serverless** cold start or first bulk after idle; not necessarily a hung export. |
 | Chart lull while export stays green | **Soft outage** / shared cooldown / flush-slot wait — export is still enabled and pacing. Check [Overview](#overview) Soft Outage, [Database Capacity](#database-capacity), and **Peak Cooldown Wait** / **Peak Flush Slot Wait** under [Database Run Peaks](#database-run-peaks). |
 | "Export stopped itself" but Config still Running | Soft outage or long cooldown — not an AUTH auto-disable. AUTH `401`/`403` disables Database; capacity pressure does not. |
-| Stop log mentions unsupported `_refresh` / skips refresh | Expected on some Serverless paths; final counts still use `_count`. |
 | `_cat/indices?v` returns `403` on AOSS | Platform limitation for some cat APIs; use allowed index APIs / Dashboards instead of treating it as Burp auth failure. |
-| `_count` higher than session **Exported** | On a fresh run, Stop writes the final exporter `stats_snapshot` before collecting `_count`; an immediately captured live panel may still show the prior session-counter refresh. Use **Count Basis**, `count_source`, `session_exported_total`, and `count_note` to reconcile it. After re-runs, `_count` is also **cumulative**; wipe or use a fresh index base when comparing one run. Nested mappings inflate Lucene/`_cat` doc counts vs logical documents - prefer `_count` for totals. |
+| Destination `_count` differs from session **Exported** | Stats intentionally reports this run's in-process counters and does not read `_count` at Stop. Destination `_count` can include earlier runs or externally imported data. Use a fresh index base for one-run comparisons; nested mappings inflate Lucene/`_cat` counts, so use `_count` for logical totals. |
 | CloudWatch `write-rejected=0` but Burp soft-outage | Client still saw gateway/timeout/item throttle; write-rejected is not the only capacity signal. |
 | **Failures** == **Recovered Failures** after a noisy run | Drain recovered; outstanding is zero even if both counters are large. |
 | Traffic sub-rows show `-` on Recovered | Recoveries were index-level / ambiguous while session totals already balance. |
@@ -189,9 +193,9 @@ Counters in StatsPanel, snapshot completion logs, and exporter `stats_snapshot` 
 
 **Re-export expectations:**
 
-- OpenSearch assigns `_id`; there is no client-side stable document id. On a **fresh** index after one pass (stop export before sitemap/findings 30s polls repeat), **Exported** aligns with `_count`.
-- **Stop → Start** on the same index without wiping re-indexes traffic/snapshots again (new `_id` values). **Sitemap** and **Findings** 30s polls export only new/changed rows while export runs; Exported and `_count` remain flat after backlog unless Burp data changes.
-- File exports append every document each run (duplicate lines allowed; dedupe downstream in analytics if needed).
+- Each newly prepared operation receives a client-generated UUID in Bulk action `_id`. That ID remains stable across retries, search fitting, spill, and the corresponding Files line pair, preventing duplicate creates for the same prepared operation.
+- Re-sending the same NDJSON file uses the same action IDs and updates those documents. A later export run prepares new operation IDs, and append-mode Files output keeps the new action/document pairs after earlier content.
+- On a fresh destination index, successful session **Exported** counts can be compared with `_count`. On reused indexes, `_count` is cumulative and can also include manual imports or other writers.
 
 **Operator checklist:** After a fresh index export, compare StatsPanel **Exported** to `_count` on the traffic index. Counters reset on each Start (`resetForRun`). Exporter `stats_snapshot` uses `indexes.<key>.exported` and `count` (same value).
 
@@ -215,6 +219,7 @@ Filter to stats documents with:
 | `event.data.indexes.traffic.bytes` | Traffic bytes indexed |
 | `event.data.indexes.traffic.failures` | Traffic push failures |
 | `event.data.indexes.*.bytes` | Per-index bytes; sum in viz for session total |
+| `event.data.indexes.*.body_truncations` | Sparse per-index search-fitting total; omitted when zero |
 | `event.data.jvm.heap_used_bytes` | JVM heap used |
 | `event.data.export.running` | Export running flag |
 | `event.data.export.batch_size` | Shared batch size |
@@ -224,6 +229,8 @@ Filter to stats documents with:
 | `event.data.traffic.attribution.opensearch.tool_type.REPEATER_TABS` | Repeater Tabs tool attribution |
 | `event.data.stats.docs_with_skipped_body_enumeration_total` | Body enumeration skips |
 | `event.data.stats.permanent_drop_reason_counts.max_fit_exceeded` | Search documents that could not fit the absolute bulk ceiling |
+| `event.data.stats.snapshot_build_ahead.current_reserved_bytes` | Current prepared snapshot build-ahead reservation |
+| `event.data.stats.snapshot_build_ahead.peak_reserved_bytes` | Peak prepared snapshot build-ahead reservation this run |
 | `event.data.proxy_history_last_run.success` | Last proxy history snapshot success |
 
 **Traffic indexed over time (line chart):**

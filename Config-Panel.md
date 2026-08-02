@@ -167,7 +167,7 @@ Resource limits on the destination are handled as gracefully as possible: shared
 
 Every adaptive search destination starts conservatively near a **1 MiB** bulk budget with one snapshot flush in flight. Healthy completed bulks can grow toward **5 MiB** and up to three in-flight snapshot flushes; hard `429`/`502`/`503`/`504` or transport pressure immediately floors the budget near **512 KiB** and serializes flushes until healthy progress is re-established.
 
-Under prolonged gateway pressure, **Soft Outage** plus a rising **Traffic Spill** status is expected for all search destinations. Soft Outage paces the destination; Traffic Spill absorbs live-traffic overflow until it is **Full**. When Traffic Spill is **Full**, new live traffic is no longer accepted so the earliest backlog stays contiguous (not drop-oldest). Snapshot indexes (findings/sitemap/settings) do not use disk spill.
+Under prolonged gateway pressure, **Soft Outage** can coincide with a rising **Traffic Spill** status when live traffic outpaces the slowed drain. Soft Outage paces the destination; Traffic Spill absorbs that live-traffic overflow until it is **Full**. When Traffic Spill is **Full**, new live traffic is no longer accepted so the earliest backlog stays contiguous (not drop-oldest). Snapshot indexes (findings/sitemap/settings) do not use disk spill.
 
 Capacity scope cues in the Log:
 
@@ -185,11 +185,11 @@ Wait until:
 
 On large remote runs this is often **much longer than five minutes**. A short quiet stretch - or Failures ahead of Recovered for a few minutes - commonly reflects the backlog and retry drain catching up.
 
-Auth failures (`401`/`403`) are different: those can disable the database destination and need credential fixes ([Credential lifetime](#credential-lifetime-and-mid-run-auth-failures)). Capacity detail: [Stats — Overview](Stats-Panel#overview), [Stats — Database Capacity](Stats-Panel#database-capacity), [Stats — Traffic Spill](Stats-Panel#traffic-spill), [Log — Run health](Log-Panel#run-health), [Amazon OpenSearch signals](Log-Panel#amazon-opensearch-signals).
+Auth failures (`401`/`403`) are different: repeated failures pause Database in **Authorization Recovery** and retain queued work while automatic probes look for valid credentials. This can clear when a credential source refreshes; otherwise, restore the affected credentials ([Credential lifetime](#credential-lifetime-and-mid-run-auth-failures)). Capacity detail: [Stats - Overview](Stats-Panel#overview), [Stats - Database Capacity](Stats-Panel#database-capacity), [Stats - Traffic Spill](Stats-Panel#traffic-spill), [Log - Run health](Log-Panel#run-health), [Amazon OpenSearch signals](Log-Panel#amazon-opensearch-signals).
 
 #### File-only fallback
 
-After a few **Stop** / **Start** retries, if **Failures** still will not close with **Recovered Failures** (especially on Amazon or other remote clusters under sustained pressure), disable **Database**, enable **Files** with **NDJSON** only (not JSONL), and export again. Do **not** dual-enable Files and Database while Database is under pressure. Re-import when the cluster has headroom ([Formats](#formats), [Bulk re-import](#bulk-re-import)).
+After a few **Stop** / **Start** retries, if **Failures** still will not close with **Recovered Failures** (especially on Amazon or other remote clusters under sustained pressure), disable **Database**, enable **Files** with **NDJSON** only (not JSONL), and export again. Running Files alone avoids adding load to the pressured Database destination. Upload when the cluster has headroom ([Formats](#formats), [Manual Bulk API upload](#manual-bulk-api-upload)).
 
 #### Amazon OpenSearch on AWS EC2
 
@@ -199,76 +199,32 @@ Tested on **t3.small.search**. Under capacity pressure the exporter paces via so
 
 Choose one format per run:
 
-- **NDJSON** (`.ndjson`) — **only** format that imports directly into OpenSearch via `_bulk`. Each document is two lines: bulk action `{"index":{}}` (no `_id`) then the document body.
-- **JSONL** (`.jsonl`) — local analysis only (one JSON object per line, no bulk metadata). Not `_bulk`-ready; re-export with **NDJSON** or convert first. Not a single `.json` file.
+- **NDJSON** (`.ndjson`) - Bulk API-compatible output. Each document is two lines: an `index` action carrying a client-generated `_id`, then the document body. Re-sending the same file uses the same IDs; a later export run creates new operation IDs and appends new pairs.
+- **JSONL** (`.jsonl`) - local analysis output: one JSON object per line with no bulk action metadata. It is not directly accepted by the Bulk API.
 
-Also: one file per logical index; append-only (**Stop** before archive/re-import); no rollover when the file cap hits; Traffic files only when **Traffic** is selected; user export roots are separate from the managed spill temp root.
+The exporter writes one append-only file per selected logical index, does not rotate files, and leaves user-selected export roots separate from its managed spill directory. Stopping before archiving or handing files to another process leaves a complete, stable artifact. During a run, the exporter locks the normalized output directory and verifies each selected file's identity and expected size. External deletion, replacement, truncation, or growth fails Files closed; a configured Database destination may continue.
 
-### Bulk re-import
+### Manual Bulk API upload
 
-Stream each `.ndjson` file as the HTTP body of `POST /{index}/_bulk` with `Content-Type: application/x-ndjson` (`curl --data-binary @file.ndjson`). The target index comes from the URL, not the action line. Bulk request bodies end with a newline. Very large files can be sent as multiple `_bulk` requests when a cluster or proxy has a smaller request limit.
+After a successful Files export, upload and destination administration are outside the Burp extension. The extension guarantees line-valid Bulk NDJSON, stable action IDs within the exported file, and final artifact integrity; the operator chooses request batching, authentication, retries, index lifecycle, and capacity settings appropriate for the target service.
 
-**Rules:** use `.ndjson` (not `.jsonl`); match each file basename to its index; re-import is **not** idempotent. Before import, confirm action/document line pairs and `meta.schema_version` / `meta.extension_version` / `meta.indexed_at` on spot-checked bodies.
+For a successful upload:
 
-**Catch-up workflow:** enable **Files** + **NDJSON**, leave **Database** off under pressure, **Start** / **Stop** when settled, then `_bulk` from a host that can reach the cluster. Validate with bulk `"errors": false`, `_count`, and a spot `_search` (examples below).
+- `.ndjson` files go to their matching `/{index}/_bulk` endpoint; `.jsonl` has no Bulk action metadata, and the NDJSON action line intentionally omits `_index`.
+- A destination index with compatible mappings preserves Burp Exporter field shapes without relying on dynamic auto-creation.
+- Splitting or batching retains complete action/document pairs and the final newline.
+- The Bulk API response-level `errors` field and item errors report ingestion problems; `_count` and a spot `_search` provide destination-side validation.
+- Large files can be divided into smaller requests to fit service or proxy limits. Vendor examples often use small files, and managed services publish separate production batching and request-size guidance.
 
-### Re-import authentication
+Use the documentation for the destination being operated:
 
-Match re-import auth to **Database** in Config:
+- [OpenSearch Bulk API](https://docs.opensearch.org/latest/api-reference/document-apis/bulk/) - NDJSON shape, final newline, `Content-Type`, `--data-binary`, item errors, and request options.
+- [Amazon OpenSearch Service: Upload data for indexing](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/gsgupload-data.html) - introductory file upload with fine-grained Basic authentication; explicitly scoped to small test data.
+- [Amazon OpenSearch Service: Indexing data](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/indexing.html) - production ingestion and signed-request guidance.
+- [Amazon OpenSearch Service Lens: Evaluate bulk request size](https://docs.aws.amazon.com/wellarchitected/latest/amazon-opensearch-service-lens/aosperf06-bp02.html) - managed-service starting guidance of roughly 3-5 MiB per bulk request.
+- [Elasticsearch Bulk API](https://www.elastic.co/docs/api/doc/elasticsearch/operation/operation-bulk) - Elasticsearch NDJSON requirements and curl file submission.
 
-| Config destination / auth | Re-import method |
-| ------------------------- | ---------------- |
-| Self-hosted or upstream **OpenSearch** with **Basic** | Basic curl or PowerShell below |
-| **Amazon OpenSearch hosted** (`.es.`) with **Basic** (FGAC) | Same Basic examples — use your `.es.amazonaws.com` URL and FGAC credentials |
-| **Amazon OpenSearch** with **IAM SigV4** (Profile or Static) | SigV4 examples below (**required** for Serverless) |
-| **Amazon OpenSearch Serverless** (`.aoss.`) | IAM SigV4 only |
-
-### curl import examples (Basic auth)
-
-Use when Config uses **Basic** (self-hosted / upstream OpenSearch, or hosted Amazon FGAC). Substitute URL and credentials.
-
-```bash
-curl --fail --show-error --silent \
-  -u admin:admin \
-  -H 'Content-Type: application/x-ndjson' \
-  --data-binary @INDEX_BASE_NAME-traffic.ndjson \
-  'https://opensearch.url:9200/INDEX_BASE_NAME-traffic/_bulk'
-```
-
-Prefer **Trust pinned certificate** in Config for self-signed clusters; use `--insecure` only in throwaway environments. Repeat per index basename (`-exporter`, `-settings`, `-sitemap`, `-findings`, `-traffic`).
-
-### Amazon OpenSearch (IAM SigV4 re-import)
-
-For **IAM SigV4 — Profile** / **Static**, or **Serverless** (`.aoss.`). Hosted `.es.` with **Basic** uses the Basic examples above.
-
-```bash
-curl --fail --show-error --silent \
-  --request POST \
-  --aws-sigv4 "aws:amz:us-east-1:es" \
-  --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" \
-  -H "x-amz-security-token: $AWS_SESSION_TOKEN" \
-  -H "Content-Type: application/x-ndjson" \
-  --data-binary @INDEX_BASE_NAME-traffic.ndjson \
-  "https://search-my-domain.us-east-1.es.amazonaws.com/INDEX_BASE_NAME-traffic/_bulk"
-```
-
-Or [awscurl](https://github.com/okigan/awscurl) with your AWS profile. Docs: [Signing HTTP requests to Amazon OpenSearch Service](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/request-signing.html), [OpenSearch Bulk API](https://docs.opensearch.org/latest/api-reference/document-apis/bulk/).
-
-### PowerShell import examples (Basic auth)
-
-```powershell
-$basic = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("admin:admin"))
-Invoke-RestMethod -Method Post `
-  -Uri "https://opensearch.url:9200/INDEX_BASE_NAME-traffic/_bulk" `
-  -Headers @{ Authorization = "Basic $basic" } `
-  -ContentType "application/x-ndjson" `
-  -InFile "C:\path\to\INDEX_BASE_NAME-traffic.ndjson" `
-  -SkipCertificateCheck
-```
-
-```bash
-curl --silent -u admin:admin 'https://opensearch.url:9200/INDEX_BASE_NAME-traffic/_count'
-```
+Authentication also belongs to the destination workflow: OpenSearch and Elasticsearch use the method accepted by that cluster; Amazon Hosted may use fine-grained Basic or IAM SigV4, while Amazon Serverless uses IAM SigV4. See [Signing HTTP requests to Amazon OpenSearch Service](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/request-signing.html).
 
 ### Database destination UI and auth
 
@@ -420,7 +376,7 @@ Import applies recognized settings and lists skipped items when any of these app
 
 **Start** - Validates index naming and destinations, creates indexes, runs startup snapshots for selected sources, and starts live reporters for the run. If a selected index already exists, Start compares its live shard, replica-allocation, refresh settings, and required mapping fields with the bundled index definition. Extra dynamically discovered mapping fields are allowed. A confirmed incompatible index fails Start without changing or deleting data; correct it or delete/recreate the index, then Start again. If a least-privilege database principal can use the index but receives HTTP 401/403 specifically when reading `_settings`, Log warns and Start continues without the optional settings/mapping compatibility check.
 
-**Stop** — First click starts a **graceful stop**: export stops accepting new work immediately (indicator **Stopping**; status shows queued traffic, spill, and retries). Shutdown aims for about a **20 second** wall-clock budget: finish the in-flight traffic bulk, stop periodic reporters, clear queued traffic and spill, drain retries when the database is enabled (Stop-path cooldown waits capped at **2 seconds**), push final exporter stats, log a session stop summary (with OpenSearch counts when the database is still active), then close connection pools and return to **Stopped**. Retries still undrained at the deadline become **Permanent Drops** in the Stop summary (not silent loss). Cancelled pushes log at TRACE and do not add to failure counters.
+**Stop** — First click starts a **graceful stop**: export stops accepting new work immediately (indicator **Stopping**; status shows queued traffic, spill, and retries). Shutdown aims for about a **20 second** wall-clock budget: finish the in-flight traffic bulk, stop periodic reporters, clear queued traffic and spill, drain retries when the database is enabled (Stop-path cooldown waits capped at **2 seconds**), push final exporter stats, validate selected file artifacts, log file-count and Misc Stats session summaries, close destination connection pools, and return to **Stopped**. Stop does **not** call database `_refresh` or `_count`; database totals remain available in the destination and the UI/Copy surfaces use session counters. Retries still undrained at the deadline become **Permanent Drops** in the Stop summary (not silent loss). Cancelled pushes log at TRACE and do not add to failure counters.
 
-Click **Stop** again while shutdown is still running for a **force stop**: remaining remote work is skipped (retry drain, final stats, final counts), you get a shorter Log summary, pools reclaim with a ~1 s cap, and status shows **Force-stopped**.
+Click **Stop** again while shutdown is still running for a **force stop**: remaining remote work is skipped (retry drain, final stats, file validation, connection close), you get a shorter Log summary, pools reclaim with a ~1 s cap, and status shows **Force-stopped**.
 

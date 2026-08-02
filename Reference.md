@@ -228,59 +228,23 @@ For a broad check that any helper was ignored, use:
 
 #### Document Identity, Dedupe, and Re-import
 
-##### Document identity (`meta` and OpenSearch `_id`)
+##### Document identity (`meta` and Bulk action `_id`)
 
-- **`meta` in `_source`:** Every exported document includes `meta.schema_version`, `meta.extension_version`, and `meta.indexed_at` (from [`ExportMetaFields`](https://github.com/AnomalousVectors/burp-exporter/blob/master/src/main/java/ai/anomalousvectors/tools/burp/sinks/ExportMetaFields.java)). There is **no** `meta.export_id` or `meta.identity_key`.
-- **OpenSearch `_id`:** The exporter does not set `_id` on bulk or single-doc index operations. OpenSearch assigns `_id` on each index.
-- **Bulk NDJSON files:** Each document is two lines: bulk action `{"index":{}}` (no `_id`) plus the JSON body-the same shape as live OpenSearch export ([`ExportLineCodec`](https://github.com/AnomalousVectors/burp-exporter/blob/master/src/main/java/ai/anomalousvectors/tools/burp/utils/export/ExportLineCodec.java)).
+- **`meta` in `_source`:** Every exported document includes `meta.schema_version`, `meta.extension_version`, and `meta.indexed_at`. Search-only fitting additionally sets `meta.search_truncated=true` when large fields are shortened for a database request.
+- **Bulk action `_id`:** Each newly prepared export operation receives a client-generated UUID. The identifier is action metadata, not `_source`, and remains stable across retries, spill, search fitting, and the matching Files NDJSON pair.
+- **Bulk NDJSON files:** Each document is two lines: `{"index":{"_id":"..."}}` followed by the JSON body. `_index` is omitted so the operator selects the destination through `/{index}/_bulk`.
 
-##### Deduplication policy (current)
+##### Deduplication policy
 
 | Mechanism | Scope | Purpose |
 | --------- | ----- | ------- |
-| **None (OpenSearch / file cross-run)** | Re-export, re-import, sitemap/findings 30s polls | Each index attempt creates a new document (or file line). Dedupe downstream in analytics if needed. |
-| **Repeater Tabs `captureKey` / fingerprint** | Single export run only | Suppress duplicate startup tab captures when hooks or Swing walks observe the same tab again. Not an OpenSearch upsert key. |
-| **Findings / Sitemap periodic seen keys** | Single export run only | 30 s polls skip rows already exported this session (PeriodicExportSeenKeys + SnapshotExportFingerprints). Finding keys include a SHA-256 digest of issue detail so distinct issues that share type/name/base URL are not collapsed. Not an OpenSearch upsert key. |
-| **Proxy WebSocket live poll cursor** | Single export run only | 10 s poll exports only frames after the cursor in `webSocketHistory()`. |
+| **Prepared-operation `_id`** | One logical prepared operation across Database, Files, retry, spill, and fitted search copies | Repeated delivery of the same operation updates the same destination document instead of creating another copy. Re-sending the same exported file therefore reuses its IDs. |
+| **New export run** | Cross-run | New preparation creates new UUIDs. Append-mode Files output retains earlier pairs and adds the new run's pairs; destination `_count` can therefore grow across runs. |
+| **Repeater Tabs `captureKey` / fingerprint** | Single export run | Suppresses duplicate startup tab captures when hooks or Swing walks observe the same tab again. |
+| **Findings / Sitemap periodic seen keys** | Single export run | Thirty-second polls skip rows already exported this session; finding keys include issue detail so distinct issues are not collapsed. |
+| **Proxy WebSocket live poll cursor** | Single export run | Exports only frames after the current history cursor. |
 
-Stats **Exported** / **Written** counter semantics and `_count` reconciliation: [Stats Panel - Export accounting](Stats-Panel#export-accounting-and-diff-validation) (**Stats counters** subsection).
-#### Query Cookbook
-
-Parameter Integrity category by phase (Lucene search string):
-
-```text
-event.type:parameter_integrity_detail AND event.data.category:misgate_binary AND event.data.phase:startup_backlog
-```
-
-Derived-field categories that may matter for scoped endpoints (Lucene search string):
-
-```text
-event.type:parameter_integrity_detail AND event.data.category:(body_params_truncated OR url_params_truncated OR misgate_binary OR wire_dropped OR supplemental_rejected_non_form)
-```
-
-Correction categories (Lucene search string):
-
-```text
-event.type:parameter_integrity_detail AND event.data.category:(wire_replaced OR supplemental_added OR skip_path_rescued)
-```
-
-Final stats snapshots (Lucene search string):
-
-```text
-event.type:stats_snapshot AND event.data.export.running:false
-```
-
-Compact _search API form for one category:
-
-```bash
-curl -sk -u admin:admin "https://opensearch.url:9200/INDEX_BASE_NAME-exporter/_search?q=event.type:parameter_integrity_detail%20AND%20event.data.category:misgate_binary"
-```
-
-Traffic count check:
-
-```bash
-curl -sk -u admin:admin "https://opensearch.url:9200/INDEX_BASE_NAME-traffic/_count"
-```
+Files integrity and manual destination upload responsibilities: [Config Panel - Formats](Config-Panel#formats) and [Manual Bulk API upload](Config-Panel#manual-bulk-api-upload). Stats counter and `_count` interpretation: [Stats Panel - Export accounting](Stats-Panel#export-accounting-and-diff-validation).
 
 ## Parameter integrity messages
 

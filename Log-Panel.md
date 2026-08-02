@@ -37,6 +37,14 @@ Use Log together with [Stats Panel](Stats-Panel) to judge whether a run is caugh
 **Remote / non-local Database destinations:** Keep **WARN** and **ERROR** visible (capacity pressure, soft outage, shared cooldown). Operator wait / no-action rules: [Config - Monitoring remote database exports](Config-Panel#monitoring-remote-database-exports). Line catalog: [Amazon OpenSearch signals](#amazon-opensearch-signals).
 
 
+## Files integrity and Stop lines
+
+A Files run logs whether each selected output was created or opened for append, including its baseline size. The normalized export directory is locked for the run so another exporter process cannot write there concurrently. Transient append failures can be retried only after a partial append is rolled back; File Counts / Copy expose Retry Attempts.
+
+On graceful **Stop**, look for these phases: clearing queued traffic, draining retries when applicable, pushing final exporter stats, validating file artifacts, and closing destination connections. Final Files validation checks file identity and expected `baseline + appended` size. Deletion, replacement, truncation, or unexpected growth logs an error and leaves that artifact **Integrity: Failed**; healthy artifacts finish **Integrity: OK**.
+
+Stop logs `file_counts` and `misc_stats` session summaries but does not call database `_refresh` or `_count`. A second Stop force-aborts remaining retry, final-stats, file-validation, and connection-close waits.
+
 ## Run checklist (startup and snapshot lines)
 
 On **Start**, major export paths log completion totals you can use as a run checklist:
