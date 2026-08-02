@@ -8,7 +8,7 @@ Recommended first-run flow:
 2. Load Extension and go to the new *Exporter* tab.
 3. Go to the *Config* tab.
 4. Walk through the config from top to bottom. Mouse-over items for tooltips.
-    - Defaults config will export everything possible.
+    - The Default config will export everything possible.
     - *Destinations* will require custom configuration.
     - Optionally, use the *Test Connection* button to validate connectivity and auth before starting export.
 5. Click the *Start* button to create required indexes and begin exporting.
