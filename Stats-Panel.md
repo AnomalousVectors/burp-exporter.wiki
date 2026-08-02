@@ -143,7 +143,7 @@ In-app Misc Stats tooltips cite Data Integrity guidance without clickable URLs. 
 | **After Stop** | Queues drain; connection pools close asynchronously. Committed JVM heap may remain elevated until the next GC cycle (OpenJDK behaviour). |
 | **After unload** | Pools, schedulers, and session credentials are released; state resets for repeat-unload safety. |
 
-**Reachable heap is not committed heap.** OpenJDK does not return committed heap to the OS once allocated. Misc Stats surfaces **Heap Used / Max** and off-heap buffer pools so Task Manager RSS can be reconciled without guessing. If Burp's RSS climbs while export is stopped, check Misc Stats first — those rows are quiet by design while idle.
+**Reachable heap is not committed heap.** OpenJDK does not return committed heap to the OS once allocated. Misc Stats surfaces **Heap Used / Max** and off-heap buffer pools so process RSS (Task Manager, Activity Monitor, or `top`/`htop`/`ps`) can be reconciled without guessing. If Burp's RSS climbs while export is stopped, check Misc Stats first — those rows are quiet by design while idle.
 
 Misc Stats OpenSearch subgroups (Session, Traffic, Traffic Spill, Retry) help distinguish retained export work from a memory leak.
 
@@ -261,7 +261,7 @@ Filter to stats documents with:
 ## Traffic and memory (constraints)
 - **Behaviour:** Traffic documents are built on the HTTP thread but **not** pushed there; they are offered to a bounded queue and a dedicated worker drains and sends via the compatible `_bulk` API (see [Contributor Guide - Traffic export path](Contributor-Guide#traffic-export-path-offload-and-batching)). The traffic path uses **chunked** request body (NDJSON written incrementally from the queue) so we do not hold a full batch list or full `BulkRequest` in memory; only the queue and one doc in flight for serialization. Batching, time-based flush, and a 5MB cap per bulk request keep latency and memory in check.
 - **Managed temp root:** Automatic, non-user-chosen exporter disk writes use one temp root named `burp-exporter`. This keeps spill and helper files together instead of scattering them across ad hoc `af-`*, `cfg-export-`*, or unrelated temp directories.
-- **Spill path:** Traffic spill files live under the managed root (for example `%TEMP%\burp-exporter\spill`). This keeps overflow storage discoverable and easier to clean up during troubleshooting.
+- **Spill path:** Traffic spill files live under the managed root `{java.io.tmpdir}/burp-exporter/spill` (for example `/tmp/burp-exporter/spill` on Linux, `$TMPDIR/burp-exporter/spill` on macOS, or `%TEMP%\burp-exporter\spill` on Windows). This keeps overflow storage discoverable and easier to clean up during troubleshooting.
 - **Managed disk cap:** Exporter-managed disk usage (spill and other non-user-chosen disk content) is capped at **1 GiB**. This cap is separate from the destination volume free-space check described below.
 - **Low-disk rule:** Before any exporter file write, preserve a **1 GiB free-space reserve** on the target volume. When the write would breach that reserve, refuse the write, log an error, and update the UI status instead of continuing to consume disk until the volume is nearly full.
 - **Sink-specific low-disk behavior:** If disk/file sink is the only active sink, low disk stops export and the control status reads `Stopped due to low disk space`. If OpenSearch remains enabled, local disk writes stop while OpenSearch export can continue; status identifies that only local disk writes stopped.
@@ -287,8 +287,8 @@ Canonical list for contributors; operators use Misc Stats rows (hover for detail
 
 Misc Stats (**Overview**, **Database** / **Database Capacity**, **Traffic**, **Traffic Spill**, **Retry**, **Database Run Peaks**, JVM rollups) is the live surface. **Copy** exports File Counts + Database Counts + Misc Stats as plain text for bug reports. Dashboard is intentionally quiet when export is stopped.
 
-### Heap-vs-RSS reconciliation (reading Task Manager)
+### Heap-vs-RSS reconciliation (OS process memory)
 
-Committed JVM heap rarely returns to the OS after allocation — compare Misc Stats **Heap Used / Max** and direct/mapped buffer pools to Burp RSS. Connection pools close on Stop/unload and rebuild lazily on next Start. The exporter does not call `System.gc()`.
+Committed JVM heap rarely returns to the OS after allocation — compare Misc Stats **Heap Used / Max** and direct/mapped buffer pools to Burp RSS in Task Manager, Activity Monitor, or `top`/`htop`/`ps`. Connection pools close on Stop/unload and rebuild lazily on next Start. The exporter does not call `System.gc()`.
 
 Retry behaviour and Log signals: [Log Panel — Export retries and outage](Log-Panel#export-retries-and-outage).

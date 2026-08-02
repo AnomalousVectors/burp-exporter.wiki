@@ -14,7 +14,7 @@ This page is a short local-development companion. Operators can start at [Home](
 
 Library and API versions live in [libs.versions.toml](https://github.com/AnomalousVectors/burp-exporter/blob/master/gradle/libs.versions.toml).
 
-From the repository root:
+From the repository root. On Linux and macOS use `./gradlew`; on Windows use `.\gradlew.bat` (same tasks either way):
 
 ```shell
 ./gradlew compileJava compileTestJava
@@ -22,7 +22,7 @@ From the repository root:
 ./gradlew spotbugsMain spotbugsTest
 ```
 
-On Windows, use `.\gradlew.bat`. `spotlessApply` handles many formatting changes.
+`spotlessApply` handles many formatting changes.
 
 For a full local build with OpenSearch integration tests:
 
