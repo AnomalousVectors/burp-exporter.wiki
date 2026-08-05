@@ -26,16 +26,18 @@ Top Config card. Checkboxes (with `+` expanders where sub-options exist):
 
 
 
-### Edition limits
+### Community Edition limits
 
-- **Issues/Findings** — Pro/Enterprise. On Community Edition the option is disabled (no findings index).
-- **Traffic on Community Edition** — **Burp AI** and **Scanner** are disabled; other traffic tools stay available when **Traffic** is selected.
-- **Snapshots vs live** — Proxy History and Repeater Tabs run once at **Start**; Sitemap and Findings refresh on an interval while export runs; Proxy live WebSocket polls during the run.
+On **Burp Suite Community Edition**, Config disables sources and traffic tools that the Burp Montoya API does not expose for that edition. Those UI limits follow the API surface rather than a separate exporter policy.
+
+- **Issues / Findings** — Disabled (no findings index).
+- **Traffic** — **Burp AI** and **Scanner** are disabled; other traffic tools stay available when **Traffic** is selected.
 
 
 
 ### Snapshot notes
 
+- **Snapshots vs live** — Proxy History and Repeater Tabs run once at **Start**; Sitemap and Findings refresh on an interval while export runs; Proxy live WebSocket polls during the run.
 - `NULL` **and** `FALSE_POSITIVE` severities are not exported and do not appear in the UI.
 - Snapshot backlog lines in the Log panel report `seen`, `exported`, and skip counts per source — handy when export scope is narrow.
 - Findings, Sitemap, Proxy History, and historic Proxy WebSocket work share one ordered startup coordinator. Each source starts with a 50-item slice, targets about 15 seconds per completed slice, and adapts within 1-250 items from its own prepared-byte and throughput history. A completed slice that severely overruns the target can shrink the next allowance immediately; the current slice is never interrupted. Each source then yields to the next lane. Only one heavy snapshot engine run executes at a time, which bounds prepared-document memory while allowing every source to make progress.
@@ -127,7 +129,7 @@ Indexes are created on **Start** with **fixed, bundled mappings** (not user-edit
 | **INDEX_BASE_NAME-traffic**  | Live tool traffic; startup snapshots (Proxy History, Repeater Tabs); Proxy WebSocket history + live poll | Only selected traffic tools. Scope applied before queue. `tool` field identifies source.              |
 | **INDEX_BASE_NAME-settings** | On **Start**; re-export on change (30s check)                                                            | Project/User sub-options. Requires **Settings** source.                                               |
 | **INDEX_BASE_NAME-sitemap**  | On **Start**; 30s poll for new in-scope rows                                                             | Per-run dedupe by entry fingerprint. Requires **Sitemap** source.                                     |
-| **INDEX_BASE_NAME-findings** | On **Start**; 30s poll for new in-scope issues                                                           | Severity sub-options; `FALSE_POSITIVE` / `NULL` never export. Pro/Enterprise only.                    |
+| **INDEX_BASE_NAME-findings** | On **Start**; 30s poll for new in-scope issues                                                           | Severity sub-options; `FALSE_POSITIVE` / `NULL` never export. Disabled on Community Edition (see [Community Edition limits](#community-edition-limits)).                    |
 
 
 **Upgrade / schema mismatch:** If indexes were created under an older extension version, delete affected indexes and **Start** again so **Start** recreates them with current mappings (for example two-layer `body.b64` + optional `body.text`).
