@@ -42,7 +42,30 @@ On **Burp Suite Community Edition**, Config disables sources and traffic tools t
 - Snapshot backlog lines in the Log panel report `seen`, `exported`, and skip counts per source — handy when export scope is narrow.
 - Findings, Sitemap, Proxy History, and historic Proxy WebSocket work share one ordered startup coordinator. Each source starts with a 50-item slice, targets about 15 seconds per completed slice, and adapts within 1-250 items from its own prepared-byte and throughput history. A completed slice that severely overruns the target can shrink the next allowance immediately; the current slice is never interrupted. Each source then yields to the next lane. Only one heavy snapshot engine run executes at a time, which bounds prepared-document memory while allowing every source to make progress.
 
+### Live Proxy HTTP correlation
 
+When **Traffic → Proxy** is selected, each live Proxy HTTP exchange is exported only after it matches its exact Burp Proxy History row. The live document then carries the same Proxy identity, edit-state, listener, and timing values available from History. **Proxy History** startup export remains a separate one-shot path.
+
+Documents can appear in the export destination slightly after Burp receives the response while that History join completes. That export-side delay does **not** delay traffic passing through Burp: request/response callbacks do only bounded in-memory admission; History lookup, document sizing, durable persistence, and destination handoff run on exporter workers.
+
+The join uses a private annotation marker. After binding, the exporter removes that marker from Burp notes and from the exported document; existing user notes are preserved. Live documents are not exported with a partial History-field fallback. Unresolved exchanges stay pending instead — first in memory, then in exporter-managed durable storage when needed — and can survive **Stop** or an extension restart for a later **Start**.
+
+History-backed fields after an exact bind:
+
+- `burp.proxy.history_id`
+- `burp.proxy.listener_port`
+- `burp.proxy.request_is_edited`
+- `burp.proxy.response_is_edited`
+- `burp.timing.req_sent`
+- `burp.timing.end`
+- `burp.timing.req_sent_to_res_start`
+- `burp.timing.req_sent_to_res_end`
+
+Fresh entries normally bind against newly appended History rows in near real time. After **15 seconds**, unresolved entries become durable and move to a slower recovery lane; that threshold is for memory retention, not permission to export incomplete data.
+
+Durable entries live under `{java.io.tmpdir}/burp-exporter/proxy-correlation` (for example `/tmp/burp-exporter/proxy-correlation` on Linux, `$TMPDIR/burp-exporter/proxy-correlation` on macOS, or `%TEMP%\burp-exporter\proxy-correlation` on Windows). The shared **1 GiB** exporter-managed-storage ceiling reserves **768 MiB** for ordinary traffic spill and **256 MiB** for unresolved Proxy correlation. The separate free-space guard still preserves **1 GiB** of free space on the volume.
+
+Related panels: [Log Panel — Live Proxy correlation lines](Log-Panel#live-proxy-correlation-lines), [Stats Panel — Proxy Correlation](Stats-Panel#proxy-correlation), and [Reference — Live Proxy History-field correlation](Reference#live-proxy-history-field-correlation).
 
 ### Repeater Tabs (best-effort startup snapshot)
 
@@ -208,7 +231,7 @@ The exporter writes one append-only file per selected logical index, does not ro
 
 ### Manual Bulk API upload
 
-After a successful Files export, upload and destination administration are outside the Burp extension. The extension guarantees line-valid Bulk NDJSON, stable action IDs within the exported file, and final artifact integrity; the operator chooses request batching, authentication, retries, index lifecycle, and capacity settings appropriate for the target service.
+After a successful Files export, upload and destination administration are outside the Burp extension. The extension guarantees line-valid Bulk NDJSON, stable action IDs within the exported file, and final artifact integrity; the user chooses request batching, authentication, retries, index lifecycle, and capacity settings appropriate for the target service.
 
 For a successful upload:
 
@@ -301,7 +324,7 @@ OpenSearch, Amazon OpenSearch, and Elasticsearch each show only the credential f
 - Burp does **not** implement STS AssumeRole auto-refresh.
 - When a Static session token or Bearer token field is non-empty, the Config UI shows an inline elevated-risk warning; Test Connection / Start emit a non-blocking WARN (export is not aborted).
 - Field tooltips note that expired credentials can cause push failures, retry/outage handling, and — when the live traffic in-memory queue is full — spill files under `{java.io.tmpdir}/burp-exporter/spill` (spill is the general backlog overflow path, not unique to auth expiry).
-- API key TTL and certificate expiry are not specially warned. Credentials that outlast the expected engagement reduce the chance of an authorization pause.
+- API key TTL and certificate expiry are not specially warned. Credentials that outlast the expected run reduce the chance of an authorization pause.
 - Mid-run HTTP 401/403 bulk failures log an authentication-rejected hint. After repeated failures, Database enters **Authorization Recovery** instead of disabling the destination or stopping the run. Database sends and snapshot production pause, queued retry documents remain retained, and automatic probes retry with increasing backoff. Files continue normally when enabled.
 - After authorization returns, the exporter revalidates selected index settings and mappings. If the cluster UUID changed or selected indexes had to be recreated, it replays reproducible Settings, Findings, Sitemap, Proxy History, and historic Proxy WebSocket snapshots to Database only; Files are not duplicated. Live traffic and retained retries then resume.
 - If an Amazon endpoint does not clearly indicate hosted (`.es.`) or serverless (`.aoss.`), Test Connection posts a status message and reveals a **Deployment type** selector that flashes red once before settling to a subtle red border.
@@ -380,7 +403,7 @@ Import applies recognized settings and lists skipped items when any of these app
 
 **Start** - Validates index naming and destinations, creates indexes, runs startup snapshots for selected sources, and starts live reporters for the run. If a selected index already exists, Start compares its live shard, replica-allocation, refresh settings, and required mapping fields with the bundled index definition. Extra dynamically discovered mapping fields are allowed. A confirmed incompatible index fails Start without changing or deleting data. The next Start can proceed after the settings are aligned or the index is recreated. If a least-privilege database principal can use the index but receives HTTP 401/403 specifically when reading `_settings`, Log warns and Start continues without the optional settings/mapping compatibility check.
 
-**Stop** — First click starts a **graceful stop**: export stops accepting new work immediately (indicator **Stopping**; status shows queued traffic, spill, and retries). Shutdown aims for about a **20 second** wall-clock budget: finish the in-flight traffic bulk, stop periodic reporters, clear queued traffic and spill, drain retries when the database is enabled (Stop-path cooldown waits capped at **2 seconds**), push final exporter stats, validate selected file artifacts, log file-count and Misc Stats session summaries, close destination connection pools, and return to **Stopped**. Stop does **not** call database `_refresh` or `_count`; database totals remain available in the destination and the UI/Copy surfaces use session counters. Retries still undrained at the deadline become **Permanent Drops** in the Stop summary (not silent loss). Cancelled pushes log at TRACE and do not add to failure counters.
+**Stop** — First click starts a **graceful stop**: new correlation intake closes immediately (indicator **Stopping**; status shows queued traffic, spill, and retries), while the current run token remains valid long enough for already accepted destination work to drain. Shutdown aims for about a **20 second** wall-clock budget: finish admitted response callbacks, durably persist unresolved Proxy correlation entries, finish the in-flight traffic bulk, stop periodic reporters, drain accepted traffic, clear remaining queue/spill state, drain retries when the database is enabled (Stop-path cooldown waits capped at **2 seconds**), push final exporter stats, validate selected file artifacts, log file-count and Misc Stats session summaries, close destination connection pools, and return to **Stopped**. Stop does **not** call database `_refresh` or `_count`; database totals remain available in the destination and the UI/Copy surfaces use session counters. Retries still undrained at the deadline become **Permanent Drops** in the Stop summary (not silent loss). Unresolved Proxy correlation entries are different: they remain in the durable correlation spool for a later **Start** instead of becoming incomplete traffic documents. Cancelled pushes log at TRACE and do not add to failure counters.
 
 Click **Stop** again while shutdown is still running for a **force stop**: remaining remote work is skipped (retry drain, final stats, file validation, connection close), you get a shorter Log summary, pools reclaim with a ~1 s cap, and status shows **Force-stopped**.
 

@@ -14,7 +14,7 @@ Recommended first-run flow:
 5. Click the *Start* button to create required indexes and begin exporting.
     - Once the running status indicator turns green, exporter is running.
     - Go to the *Log* tab for status and errors. Watching at *WARNING* level is insightful.
-    - View the *Stats* panel for histograms and metrics. Watching the *Database Counts* card and *MiscStats/Overview* table is insightful.
+    - View the *Stats* panel for histograms and metrics. Watching the *Database Counts* card and *Misc Stats/Overview* table is insightful.
 
 
 

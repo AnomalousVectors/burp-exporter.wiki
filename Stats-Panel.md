@@ -30,7 +30,7 @@ File Counts follows local artifact delivery: **Index**, **Written**, **Failures*
 
 **Run caught up?** Compare Log `[StartupExport]` / `[SnapshotExport]` completion lines (backlog done) with **Failures** vs **Recovered Failures** here (database caught up when they match, if retry recovery succeeds). See [Log Panel — Run health](Log-Panel#run-health).
 
-**Remote / non-local destinations:** Histogram lulls and **Failures** ahead of **Recovered Failures** are normal while soft outage / cooldown runs — watch [Database Capacity](#database-capacity) gauges. Operator wait / catch-up rules: [Config - Monitoring remote database exports](Config-Panel#monitoring-remote-database-exports).
+**Remote / non-local destinations:** Histogram lulls and **Failures** ahead of **Recovered Failures** are normal while soft outage / cooldown runs — watch [Database Capacity](#database-capacity) gauges. Wait / catch-up guidance: [Config - Monitoring remote database exports](Config-Panel#monitoring-remote-database-exports).
 
 **Failures** vs **Recovered Failures** - index totals are authoritative. **Failures** is a plain first-failure count of documents that reported a failed search push; it does not decrement on later success and is not a multi-round attempt counter (retry-drain re-pushes do not inflate it). **Recovered Failures** is later success via the retry drain (assumed while export is running). **Outstanding** is roughly `Failures - Recovered Failures - Permanent Drops - Retry Drops`. Queued, Recovered Failures, Retry Drops, and Permanent Drops then show the recovery path in chronological order; Misc Stats **Retry Attempts** counts drain re-pushes. Log emits DEBUG on each drain push and INFO when a drain push fails or recovers (recoveries may include `evidence=bulk_item_success`). Every Database Counts and File Counts column header has a tooltip. Traffic source subrows show route Failures and Recovered Failures when attributed; a dash on Recovered Failures means recoveries were index-only or ambiguous when session totals already balance.
 
@@ -47,7 +47,7 @@ Destination-gated visibility (current-run relevance):
 - **Both** when both destinations are selected.
 - **Traffic Spill** metrics (Overview **Traffic Spill Status** and the **Traffic Spill** detail group) show when live traffic export is relevant to the active sink(s).
 
-There is no operator pace control. Shared AIMD capacity control applies to all search destinations. Larger destination capacity can improve throughput, while client backoff, spill, retry, and resume are designed to preserve progress on constrained deployments.
+There is no pace control in the UI. Shared AIMD capacity control applies to all search destinations. Larger destination capacity can improve throughput, while client backoff, spill, retry, and resume are designed to preserve progress on constrained deployments.
 
 ### Overview
 
@@ -60,6 +60,32 @@ First Misc Stats section (product label **Overview**; older docs said **Global**
 | **Database Exported Size** | Total bytes successfully exported to the search database this run (shown when Database is enabled). | Default font |
 | **Files Exported Size** | Total bytes successfully written to the files destination this run (shown when Files is enabled). | Default font |
 | **Traffic Spill Status** | Live-traffic overflow valve: **Ready** (empty), **In use** (holds backlog), **Full** (cannot accept more; new live traffic rejected so earliest backlog is kept). Complements Soft Outage across all search destinations. | **Ready** / **In use** default font; **Full** red |
+
+### Proxy Correlation
+
+Shown when live traffic export is relevant. This group describes the deterministic join between live Proxy HTTP callbacks and Burp Proxy History — the fastest way to distinguish "still waiting for exact History metadata" from "rejected due to a correlation failure."
+
+| Row | Meaning |
+| --- | ------- |
+| **Proxy / HTTP Request Callbacks** | Proxy-specific request callbacks / global HTTP requests classified as Proxy (or Burp's null-source Proxy fallback). The two APIs are observational surfaces, not a shared ID namespace. |
+| **HTTP Marked / Responses** | Global HTTP Proxy requests successfully given a private marker / corresponding live Proxy response callbacks observed. For a controlled workload these should converge. |
+| **Unmarked Tracked / Pre-Run** | Responses expected to carry an active marker but missing one / responses that legitimately began before the run's marker intake. Tracked unmarked responses are explicit failures; pre-run responses are excluded from current-run eligibility. |
+| **History Lookups / Matched Rows** | Background History lookup batches / token-bearing rows returned. Lookups are coalesced and normally read only newly appended History rows; this is not a per-request callback scan. |
+| **Pending Memory** | Unresolved fresh documents retained in memory: document count / estimated bytes. The normal retention threshold is 15 seconds, but heap pressure can persist earlier. |
+| **Pending Durable** | Unresolved entries represented in the project-owned durable spool: count / estimated bytes. Heavy durable document maps are not continuously retained in heap. |
+| **Bound / Eligible** | Documents accepted by the traffic destination queue after exact History binding / documents admitted for current-run correlation, including recovered durable entries. Bound should converge to Eligible when History and destination handoff are healthy. |
+| **Durable Spool Total** | Current-run entries newly moved to durable storage. Recovered entries seed Eligible but are not counted again as newly spooled. |
+| **Lookup / Cleanup Failures** | History access/application failures / failures removing the generated marker from live or History annotations. |
+| **Spool / Explicit Failures** | Durable-store failures / active documents explicitly rejected because marker or generation invariants failed. |
+
+Healthy controlled-run expectations:
+
+- **HTTP Marked / Responses** equal the live Proxy workload.
+- **Bound / Eligible** converge after the near-real-time History join.
+- **Pending Memory** / **Pending Durable** return to `0 / 0 B`.
+- **Lookup / Cleanup Failures** and **Spool / Explicit Failures** remain `0 / 0`.
+
+**Pending Durable** alone does not mean an incomplete export occurred. The document is withheld until exact binding and can survive Stop/restart. See [Reference — Live Proxy History-field correlation](Reference#live-proxy-history-field-correlation) and [Log — Live Proxy correlation lines](Log-Panel#live-proxy-correlation-lines).
 
 ### Database Session
 
@@ -89,7 +115,7 @@ When a search database destination is active, Misc Stats includes a **Database C
 | **Soft Outage Entries** | How many times soft outage was entered this run (false → true). Resets on **Start**. |
 | **Capacity Events** | How many times the shared cooldown was extended this run. Resets on **Start**. |
 
-Capacity pressure includes HTTP `429`/`502`/`503`/`504`, timeout / failed-to-respond transport failures, and per-item `circuit_breaking` / throttled results even on HTTP `200`. Mild per-item capacity is **per-index** (`scope=index`); hard gateway statuses remain **cluster-wide** (`scope=cluster`). Operator Log cues: [Amazon OpenSearch signals](Log-Panel#amazon-opensearch-signals). Soft Outage Yes/No lives under [Overview](#overview).
+Capacity pressure includes HTTP `429`/`502`/`503`/`504`, timeout / failed-to-respond transport failures, and per-item `circuit_breaking` / throttled results even on HTTP `200`. Mild per-item capacity is **per-index** (`scope=index`); hard gateway statuses remain **cluster-wide** (`scope=cluster`). Log cues: [Amazon OpenSearch signals](Log-Panel#amazon-opensearch-signals). Soft Outage Yes/No lives under [Overview](#overview).
 
 ### Traffic Spill
 
@@ -155,11 +181,11 @@ On **Stop**, the exporter first attempts one final `stats_snapshot` write when D
 - **Database completion** - Database Counts and Copy retain session counters. Destination-side totals remain queryable through that product's APIs after Stop.
 - **Final stats push** - one last `stats_snapshot` to the Exporter index when applicable (`[Stats] Final exporter stats push: success.` or WARN on failure).
 
-Compare session counters and `stats_snapshot` when troubleshooting delivery. Destination `_count` is available separately when an operator needs destination-side validation; nested Lucene documents can inflate `_cat/indices` counts, while `_count` reports logical totals.
+Compare session counters and `stats_snapshot` when troubleshooting delivery. Destination `_count` is available separately when a user needs destination-side validation; nested Lucene documents can inflate `_cat/indices` counts, while `_count` reports logical totals.
 
 ## Amazon OpenSearch search-destination FAQ
 
-Operator oddities seen on Amazon Hosted, Amazon Serverless, and stressed search destinations:
+Oddities seen on Amazon Hosted, Amazon Serverless, and stressed search destinations:
 
 | Observation | What it usually means |
 | ----------- | --------------------- |
@@ -197,13 +223,24 @@ Counters in StatsPanel, snapshot completion logs, and exporter `stats_snapshot` 
 - Re-sending the same NDJSON file uses the same action IDs and updates those documents. A later export run prepares new operation IDs, and append-mode Files output keeps the new action/document pairs after earlier content.
 - On a fresh destination index, successful session **Exported** counts can be compared with `_count`. On reused indexes, `_count` is cumulative and can also include manual imports or other writers.
 
-**Operator checklist:** After a fresh index export, compare StatsPanel **Exported** to `_count` on the traffic index. Counters reset on each Start (`resetForRun`). Exporter `stats_snapshot` uses `indexes.<key>.exported` and `count` (same value).
+**User checklist:** After a fresh index export, compare StatsPanel **Exported** to `_count` on the traffic index. Counters reset on each Start (`resetForRun`). Exporter `stats_snapshot` uses `indexes.<key>.exported` and `count` (same value).
 
 
 ## Exporter stats_snapshot in OpenSearch
 When **Exporter** is selected, periodic `stats_snapshot` documents land in `INDEX_BASE_NAME-exporter`. Exporter `stats_snapshot` documents also carry spill depth, snapshot flush executor pressure, live bulk shape, run peaks, and sitemap filter summaries for post-run analysis.
 
-- **stats_snapshot `event.data` layout (nested):** **`jvm`** - heap/non-heap/thread/GC fields. **`export`** - `running`, `batch_size` (shared `BatchSizeController` only; proxy history uses separate chunk sizing), `throughput_docs_per_sec_60`, optional `start_to_first_traffic_ms`, optional `bulk_target_batch_last`, optional `bulk_attempted_docs_last`. **`indexes`** - per key (`traffic`, `exporter`, `settings`, `sitemap`, `findings`) - `{ count, bytes, failures (optional) }`. **`traffic`** - `queue_size`, `queue_drops`, optional `tool_source_fallback_hits`, optional `last_live_bulk_duration_ms` (most recent live-drain bulk only; not proxy-history snapshot wall time), optional **`attribution`** (`opensearch` / `file` with sparse `source` and `tool_type`; `source_failures` / `tool_type_failures` only when traffic failures &gt; 0; `file` omitted when file export off). **`stats`** - non-zero counters only, including sparse `permanent_drop_reason_counts` when permanent drops occur and sparse `repeater_live_metadata_sources`. **`proxy_history_last_run`** - after backlog snapshot (`attempted`, `success`, `duration_ms`, `docs_per_sec`, `final_chunk_target`, optional `chunks`, `avg_chunk_docs`, `avg_chunk_bytes`, optional `build_wall_ms`, `build_cpu_ms`, `flush_ms`, `build_workers`). **`event.summary`** - `stats_snapshot`. Sparse maps omit zero counters; file attribution is omitted when file export is off.
+- **stats_snapshot `event.data` layout (nested):** **`jvm`** - heap/non-heap/thread/GC fields. **`export`** - `running`, `batch_size` (shared `BatchSizeController` only; proxy history uses separate chunk sizing), `throughput_docs_per_sec_60`, optional `start_to_first_traffic_ms`, optional `bulk_target_batch_last`, optional `bulk_attempted_docs_last`. **`indexes`** - per key (`traffic`, `exporter`, `settings`, `sitemap`, `findings`) - `{ count, bytes, failures (optional) }`. **`traffic`** - `queue_size`, `queue_bytes_estimate`, `active_drain_batches`, `queue_drops`, `spill`, the complete **`proxy_correlation`** object described below, optional `tool_source_fallback_hits`, optional `last_live_bulk_duration_ms` (most recent live-drain bulk only; not proxy-history snapshot wall time), optional **`attribution`** (`opensearch` / `file` with sparse `source` and `tool_type`; `source_failures` / `tool_type_failures` only when traffic failures &gt; 0; `file` omitted when file export off). **`stats`** - non-zero counters only, including sparse `permanent_drop_reason_counts` when permanent drops occur and sparse `repeater_live_metadata_sources`. **`proxy_history_last_run`** - after backlog snapshot (`attempted`, `success`, `duration_ms`, `docs_per_sec`, `final_chunk_target`, optional `chunks`, `avg_chunk_docs`, `avg_chunk_bytes`, optional `build_wall_ms`, `build_cpu_ms`, `flush_ms`, `build_workers`). **`event.summary`** - `stats_snapshot`. Sparse maps omit zero counters; file attribution is omitted when file export is off.
+
+`event.data.traffic.proxy_correlation` is intentionally **not sparse**. Every stats snapshot contains
+the complete numeric contract:
+
+`proxy_request_callbacks`, `http_proxy_requests`, `http_marked_requests`,
+`http_proxy_responses`, `http_unmarked_tracked_responses`,
+`http_unmarked_prerun_responses`, `history_lookup_attempts`,
+`history_lookup_matched_rows`, `eligible_total`, `bound_total`,
+`pending_memory_count`, `pending_memory_bytes`, `pending_durable_count`,
+`pending_durable_bytes`, `durable_spooled_total`, `lookup_failures`,
+`cleanup_failures`, `spool_failures`, and `explicit_failures`.
 
 ### `stats_snapshot` field paths and example queries
 
@@ -225,6 +262,12 @@ Filter to stats documents with:
 | `event.data.export.batch_size` | Shared batch size |
 | `event.data.export.throughput_docs_per_sec_60` | 60 s throughput |
 | `event.data.traffic.queue_size` | Live traffic queue depth |
+| `event.data.traffic.proxy_correlation.eligible_total` | Live Proxy documents admitted for exact History correlation |
+| `event.data.traffic.proxy_correlation.bound_total` | Live Proxy documents handed to the traffic queue after exact binding |
+| `event.data.traffic.proxy_correlation.pending_memory_count` | Fresh unresolved correlation entries still represented in memory |
+| `event.data.traffic.proxy_correlation.pending_durable_count` | Unresolved entries represented in the durable correlation spool |
+| `event.data.traffic.proxy_correlation.history_lookup_attempts` | Coalesced append/all-History lookup batches, not callback count |
+| `event.data.traffic.proxy_correlation.explicit_failures` | Active documents rejected for marker/generation invariant failures |
 | `event.data.traffic.attribution.opensearch.source.proxy_history_snapshot` | Proxy history snapshot attribution |
 | `event.data.traffic.attribution.opensearch.tool_type.REPEATER_TABS` | Repeater Tabs tool attribution |
 | `event.data.stats.docs_with_skipped_body_enumeration_total` | Body enumeration skips |
@@ -262,21 +305,23 @@ Filter to stats documents with:
 - **Behaviour:** Traffic documents are built on the HTTP thread but **not** pushed there; they are offered to a bounded queue and a dedicated worker drains and sends via the compatible `_bulk` API (see [Contributor Guide - Traffic export path](Contributor-Guide#traffic-export-path-offload-and-batching)). The traffic path uses **chunked** request body (NDJSON written incrementally from the queue) so we do not hold a full batch list or full `BulkRequest` in memory; only the queue and one doc in flight for serialization. Batching, time-based flush, and a 5MB cap per bulk request keep latency and memory in check.
 - **Managed temp root:** Automatic, non-user-chosen exporter disk writes use one temp root named `burp-exporter`. This keeps spill and helper files together instead of scattering them across ad hoc `af-`*, `cfg-export-`*, or unrelated temp directories.
 - **Spill path:** Traffic spill files live under the managed root `{java.io.tmpdir}/burp-exporter/spill` (for example `/tmp/burp-exporter/spill` on Linux, `$TMPDIR/burp-exporter/spill` on macOS, or `%TEMP%\burp-exporter\spill` on Windows). This keeps overflow storage discoverable and easier to clean up during troubleshooting.
-- **Managed disk cap:** Exporter-managed disk usage (spill and other non-user-chosen disk content) is capped at **1 GiB**. This cap is separate from the destination volume free-space check described below.
+- **Proxy correlation path:** Unresolved exact-History joins live under `{java.io.tmpdir}/burp-exporter/proxy-correlation` (for example `/tmp/burp-exporter/proxy-correlation` on Linux, `$TMPDIR/burp-exporter/proxy-correlation` on macOS, or `%TEMP%\burp-exporter\proxy-correlation` on Windows). Durable entries release their heavy document maps from heap and hydrate one envelope at a time during recovery.
+- **Managed disk cap:** Exporter-managed disk usage is capped at **1 GiB**: **768 MiB** for ordinary Traffic Spill and **256 MiB** for unresolved Proxy correlation. This cap is separate from the destination volume free-space check described below.
 - **Low-disk rule:** Before any exporter file write, preserve a **1 GiB free-space reserve** on the target volume. When the write would breach that reserve, refuse the write, log an error, and update the UI status instead of continuing to consume disk until the volume is nearly full.
 - **Sink-specific low-disk behavior:** If disk/file sink is the only active sink, low disk stops export and the control status reads `Stopped due to low disk space`. If OpenSearch remains enabled, local disk writes stop while OpenSearch export can continue; status identifies that only local disk writes stopped.
-- **Current write surfaces covered by the guard:** traffic spill, config export, log save, JSON file creation, and exporter-managed temporary files. New file-writing paths use the same guard so low-disk behavior remains consistent.
+- **Current write surfaces covered by the guard:** traffic spill, Proxy correlation spool, config export, log save, JSON file creation, and exporter-managed temporary files. New file-writing paths use the same guard so low-disk behavior remains consistent.
 
 ### In-process memory guards (catalog)
 
-Canonical list for contributors; operators use Misc Stats rows (hover for detail). Implementation detail: [Contributor Guide](Contributor-Guide).
+Canonical list for contributors; users use Misc Stats rows (hover for detail). Implementation detail: [Contributor Guide](Contributor-Guide).
 
 | Guard | Misc Stats signal |
 | ----- | ----------------- |
 | Bounded traffic queue + chunked NDJSON bulk | Traffic queue size/bytes, queue drops |
+| Asynchronous Proxy History join + durable payload release | Proxy Correlation pending memory/durable rows |
 | Adaptive batch size + 5 MiB payload cap | Current batch size, throughput |
 | Bounded retry queues + retention eviction | Retry queue depth/bytes, drop reasons |
-| Managed disk cap + 1 GiB free-space reserve | Spill queue docs/MiB, spill drops |
+| Partitioned managed disk cap + 1 GiB free-space reserve | Spill queue docs/MiB and Proxy Correlation durable count/bytes/failures |
 | Parameter-enumeration short-circuit | `docs_with_skipped_body_enumeration` in `stats_snapshot` |
 | Idle dashboard quiesce (export stopped) | Dashboard refresh slows; see [Resource phases](#resource-phases-and-memory) |
 | OpenSearch pool close on Stop/unload | Bulk in-flight returns to zero after Stop |

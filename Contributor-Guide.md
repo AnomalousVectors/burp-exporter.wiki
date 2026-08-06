@@ -4,7 +4,7 @@ Thanks for helping improve burp-exporter.
 
 Start with the repository [Contributing guide](https://github.com/AnomalousVectors/burp-exporter/blob/master/.github/CONTRIBUTING.md). It covers discussions, issues, pull requests, testing expectations, and the information that helps maintainers review a change.
 
-This page is a short local-development companion. Operators can start at [Home](Home).
+This page is a short local-development companion. Users can start at [Home](Home).
 
 ## Quick local setup
 
@@ -39,7 +39,7 @@ For UI changes, loading the built JAR in Burp provides a quick visual check. The
 The code and Javadocs are the current source for implementation detail. These summaries help orient a contributor without duplicating them:
 
 - **Logging:** [Logger.java](https://github.com/AnomalousVectors/burp-exporter/blob/master/src/main/java/ai/anomalousvectors/tools/burp/utils/Logger.java) sends runtime events to the Log panel. Burp Output receives only extension initialization/unload messages and initialization failures. Exporter-index forwarders add config, log, and stats documents without creating logging loops.
-- **Sinks and retries:** File and database exports share prepared documents where possible. The Log and Stats panels describe the operator-facing result; the relevant sender and reporter classes show the current mechanics.
+- **Sinks and retries:** File and database exports share prepared documents where possible. The Log and Stats panels describe the user-facing result; the relevant sender and reporter classes show the current mechanics.
 - **UI-facing documentation:** Config, Log, Stats, and Reference are the places to update when a behavior that users see changes.
 
 ## Adaptive batch size (implementation)
@@ -52,7 +52,7 @@ Traffic, periodic reporters, snapshots, and retry drains use this feedback along
 
 **Start** schedules the selected reporters, snapshots, and live traffic paths after preflight. Snapshot preparation uses bounded chunks and shared pacing; live traffic uses a queue and one drain worker. File and database work for the same prepared batch can run together, while retry recovery is database-only.
 
-Source completion is reported through `[SnapshotExport]` and `[StartupExport]` lines. The [Log Panel](Log-Panel#run-checklist-startup-and-snapshot-lines) and [Stats Panel](Stats-Panel) describe how those results appear to operators.
+Source completion is reported through `[SnapshotExport]` and `[StartupExport]` lines. The [Log Panel](Log-Panel#run-checklist-startup-and-snapshot-lines) and [Stats Panel](Stats-Panel) describe how those results appear to users.
 
 ## Traffic export path (offload and batching)
 

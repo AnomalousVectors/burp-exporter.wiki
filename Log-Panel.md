@@ -18,7 +18,7 @@ Scrollable log with **level** filter (includes **TRACE**), **search**, and toolb
 
 ## What to expect
 
-- No per-request or skip-reason logging (efficiency).
+- No routine per-request or skip-reason logging (efficiency). Live Proxy correlation emits one DEBUG first-marker diagnostic per run and rate-limited failure summaries.
 - Indexing failures at **ERROR**.
 - Full HTTP request/response detail only for **Test Connection** and index creation (at **DEBUG** here, not the Burp console).
 - During large snapshots, [EdtMonitor](https://github.com/AnomalousVectors/burp-exporter/blob/master/src/main/java/ai/anomalousvectors/tools/burp/utils/concurrent/EdtMonitor.java) may log EDT stack traces here if the tick budget is missed (panel-only; not indexed to OpenSearch).
@@ -41,7 +41,12 @@ Log and [Stats Panel](Stats-Panel) together show whether a run is caught up:
 
 A Files run logs whether each selected output was created or opened for append, including its baseline size. The normalized export directory is locked for the run so another exporter process cannot write there concurrently. Transient append failures can be retried only after a partial append is rolled back; File Counts / Copy expose Retry Attempts.
 
-Graceful **Stop** reports these phases: clearing queued traffic, draining retries when applicable, pushing final exporter stats, validating file artifacts, and closing destination connections. Final Files validation checks file identity and expected `baseline + appended` size. Deletion, replacement, truncation, or unexpected growth logs an error and leaves that artifact **Integrity: Failed**; healthy artifacts finish **Integrity: OK**.
+Graceful **Stop** reports these phases: closing live correlation intake, waiting for admitted
+responses, persisting unresolved correlation entries, draining accepted traffic, clearing remaining
+queued traffic, draining retries when applicable, pushing final exporter stats, validating file
+artifacts, and closing destination connections. Final Files validation checks file identity and
+expected `baseline + appended` size. Deletion, replacement, truncation, or unexpected growth logs
+an error and leaves that artifact **Integrity: Failed**; healthy artifacts finish **Integrity: OK**.
 
 Stop logs `file_counts` and `misc_stats` session summaries but does not call database `_refresh` or `_count`. A second Stop force-aborts remaining retry, final-stats, file-validation, and connection-close waits.
 
@@ -67,6 +72,30 @@ Findings startup summaries also reconcile **seen vs exported** issue counts, inc
 - Quiet cycles log `[PeriodicExport] Findings:` or `[PeriodicExport] Sitemap:` with how many in-scope rows were checked and whether anything new was exported.
 - When export **stops**, a sparse `[LiveTraffic] Traffic: attribution summary` line may list live traffic by Burp tool source, with OpenSearch and file sinks reported separately (for example `openSearch={Scanner=256}; file={Scanner=256}`).
 - **Repeater Tabs startup** is a one-time snapshot, not live Repeater stream traffic — it does not appear in `[LiveTraffic]` on Stop (Scanner and other live tools do).
+
+## Live Proxy correlation lines
+
+Live Proxy HTTP export uses an asynchronous annotation-token join to the exact Proxy History row. The private token and durable spool filename are intentionally omitted from logs. Use generation, callback `messageId`, and counters to correlate events without exposing marker material.
+
+| Level / line | Meaning |
+| ------------ | ------- |
+| **INFO** `[ProxyCorrelation] Run opened:` | Correlation generation opened after Start bootstrap. Includes current pending count, entries recovered from disk, durable pending count, and marker source. |
+| **DEBUG** `First live Proxy HTTP request marked:` | First successfully marked request for the generation. This is one diagnostic per run, not per-request logging. |
+| **WARN** `Multiple Proxy History rows matched one marker` | Exact uniqueness failed. The document remains pending; it is not exported against an arbitrary row. |
+| **WARN** `Stop timed out waiting for HTTP response callbacks` | Stop's bounded response wait expired. The line includes generation, in-flight count, and wait duration; late callbacks finalize and persist asynchronously. |
+| **WARN** `Stop persistence did not finish within the remaining shutdown budget` | The background persistence owner is still active. Unload makes one additional bounded wait. |
+| **ERROR** `Live Proxy correlation rejected: reason=...` | Active traffic could not be admitted safely (`inactive_generation`, `missing_marker`, `unexpected_marker`, `duplicate_marker`, or `marker_attach_failed`). Includes generation, callback `messageId`, cumulative explicit failures, and suppressed repeats. No incomplete document is exported. |
+| **ERROR** durable spool lines | Serialization, write, load, initialization, quarantine, or completion retirement failed. Repeats are rate-limited; the line reports the failure category and cumulative/suppressed counts without token-bearing paths. |
+| **INFO** `[ProxyCorrelation] Run closed:` | Final run contract: Proxy/HTTP callbacks, marked/responses, unmarked tracked/pre-run responses, History lookups/matches, bound/eligible totals, memory/durable pending, spool totals/failures, and explicit failures. |
+
+Normal healthy interpretation:
+
+- `HTTP Marked / Responses` converges for the controlled Proxy workload.
+- `Bound / Eligible` converges after near-real-time History rows arrive.
+- Memory and durable pending return to zero after successful handoff.
+- Lookup, cleanup, spool, and explicit failure counters remain zero.
+
+A non-zero **Pending Durable** count without failures is not a partial export. The exact live document remains recoverable under `{java.io.tmpdir}/burp-exporter/proxy-correlation` and retries on a slower lane, including after Stop/restart. See [Reference — Live Proxy History-field correlation](Reference#live-proxy-history-field-correlation) and [Stats — Proxy Correlation](Stats-Panel#proxy-correlation).
 
 ## Pressure and overflow lines
 
@@ -114,7 +143,7 @@ DEBUG `[ParameterIntegrity]` lines usually mean raw evidence was preserved. **Ho
 
 ### Ingestion error catalog
 
-OpenSearch does not, on its own, generate errors operators commonly hit during normal use. Parsing/storage limits (Lucene immense term, nested document limit, Jackson string limit) surface in the **Log panel** at ingestion time, or in **Dashboards/Kibana** at view time — search by the message you actually see.
+OpenSearch does not, on its own, generate errors users commonly hit during normal use. Parsing/storage limits (Lucene immense term, nested document limit, Jackson string limit) surface in the **Log panel** at ingestion time, or in **Dashboards/Kibana** at view time — search by the message you actually see.
 
 **OpenSearch Dashboards / Kibana:** Discover can fail on very large nested bodies (especially **findings** with many evidence pairs). Not an export failure — writes and `_doc` fetches still work. See [Dashboards — Known limits](https://github.com/AnomalousVectors/opensearch/wiki/OpenSearch-Dashboards).
 
