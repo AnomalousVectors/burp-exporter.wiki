@@ -69,9 +69,11 @@ Related panels: [Log Panel — Live Proxy correlation lines](Log-Panel#live-prox
 
 ### Repeater Tabs (best-effort startup snapshot)
 
+**Repeater Tabs** is off by default so enabling it is an intentional choice. After start, Burp may appear frozen or unresponsive while the walk runs; more Repeater tabs usually means a longer freeze (commonly about 10-30 seconds; large tab sets can take longer). Expand **Traffic** and select **Repeater Tabs** when you want that historic snapshot.
+
 **Repeater Tabs** is not the same as **Repeater**. It captures a **one-time snapshot** of the Repeater tabs you have open when you press **Start** - not live traffic. Live sends after export starts are represented when **Repeater** is also enabled under Traffic.
 
-Burp's Montoya API does not expose a first-class Repeater tabs list, so this path is **best-effort** by design. The exporter combines three capture mechanisms:
+Burp does not expose Repeater tabs through the Montoya API, so this path is **best-effort** by design. The exporter combines three capture mechanisms:
 
 1. **Editor hooks** — extension request/response editor providers observe Repeater editor bindings as Burp attaches traffic to tabs.
 2. **Context-menu fallback** — a Repeater-only context-menu path for manual capture when hooks alone miss a tab.
@@ -356,7 +358,7 @@ Hand-edited JSON may contain unrecognized keys. Import **warns and continues** f
 #### Export omission rules
 
 - `**dataSources`:** omit when every source for the current Burp edition is selected; when only some are selected, write an inclusion array in stable order (`settings`, `sitemap`, `findings`, `traffic`, `exporter`). Missing `dataSources` on import means all sources for that edition; `[]` means none selected.
-- `**dataSourceOptions`:** omit when every branch matches defaults (all settings sub-options, all traffic tools for the edition, all severities, all exporter sub-options, default stats interval). When only one branch differs, export only that branch's inclusion array. Missing branch keys on import mean that branch's defaults; present `traffic: []` means no traffic tools.
+- `**dataSourceOptions`:** omit when every branch matches defaults (all settings sub-options, edition traffic-tool defaults with Repeater Tabs off, all severities, all exporter sub-options, default stats interval). When only one branch differs, export only that branch's inclusion array. Missing branch keys on import mean that branch's defaults; present `traffic: []` means no traffic tools.
 - `**exportFields`:** omit when every index has all toggleable fields on; when any index differs, write only those indexes (inclusion arrays). Indexes not listed mean all optional fields on for that index. Empty `[]` for one index disables optional fields for that index only. Exclusion lists are not used.
 
 

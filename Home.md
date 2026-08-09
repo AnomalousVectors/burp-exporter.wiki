@@ -8,13 +8,13 @@ Recommended first-run flow:
 2. Load Extension and go to the new *Exporter* tab.
 3. Go to the *Config* tab.
 4. Walk through the config from top to bottom. Mouse-over items for tooltips.
-    - The Default config will export everything possible.
-    - *Destinations* will require custom configuration.
-    - Optionally, use the *Test Connection* button to validate connectivity and auth before starting export.
+  - The Default config will export everything, but *Repeater Tabs*.
+  - *Destinations* will require custom configuration.
+  - Optionally, use the *Test Connection* button to validate connectivity and auth before starting export.
 5. Click the *Start* button to create required indexes and begin exporting.
-    - Once the running status indicator turns green, exporter is running.
-    - Go to the *Log* tab for status and errors. Watching at *WARNING* level is insightful.
-    - View the *Stats* panel for histograms and metrics. Watching the *Database Counts* card and *Misc Stats/Overview* table is insightful.
+  - Once the running status indicator turns green, exporter is running.
+  - Go to the *Log* tab for status and errors. Watching at *WARNING* level is insightful.
+  - View the *Stats* panel for histograms and metrics. Watching the *Database Counts* card and *Misc Stats/Overview* table is insightful.
 
 
 
