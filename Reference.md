@@ -3,7 +3,7 @@ Deep detail that does **not** map 1:1 to a single Config, Log, or Stats control.
 ## On this page
 
 - **Data Integrity** - raw vs derived, OpenSearch write triage, agent HTTP layout, query cookbook; capacity / Failures accounting cross-links
-- **Live Proxy History-field correlation** - exact field parity, asynchronous join, durability, Stop/restart, and troubleshooting
+- **Live Proxy History-field correlation** - downstream evidence, asynchronous History enrichment, run boundaries, and troubleshooting
 - **Parameter integrity messages** - DEBUG log catalog and wiki anchors (Log + Stats cross-surface)
 - **Export efficiency** - cross-cutting outcomes; implementation in Contributor Guide
 - **Troubleshooting** - symptom routing to Config, Log, Stats, OpenSearch wiki
@@ -32,8 +32,8 @@ This section helps answer the first question raised by an integrity log: **was r
 
 #### Overview
 
-- Raw HTTP evidence is the primary fidelity guarantee. Files retain the full prepared document. Database export normally retains full `request.body.b64`, `response.body.b64`, and WebSocket payload bytes, but may prefix-truncate large search fields under bulk-budget pressure; affected objects set `truncated=true`, `meta.search_truncated=true`, and length fields retain the original captured length.
-- Derived fields such as `request.parameters`, `request.body.text`, `response.body.text`, `request.path.query`, `burp.repeater.*`, and exporter stats are convenience/search/analysis surfaces. They can be intentionally absent, capped, null, or best-effort without implying raw evidence was lost.
+- Raw HTTP evidence is the primary fidelity guarantee. Files retain the full prepared document. `body.b64` is the exact captured wire representation; `body.decoded_b64` is the deepest successfully decoded `Content-Encoding` representation when at least one layer was removed. Database export normally retains both available representations and WebSocket payload bytes, but may prefix-truncate large search fields under bulk-budget pressure; affected objects set `truncated=true`, `meta.search_truncated=true`, and length fields retain the original captured wire length.
+- Derived fields such as `request.parameters`, `request.body.text`, `response.body.text`, `request.path.query`, `burp.repeater.*`, and exporter stats are convenience/search/analysis surfaces. They can be intentionally absent, capped, null, or best-effort without implying raw evidence was lost. Binary decoded data remains available in `decoded_b64` even when `text` is null.
 - Most high-cardinality or odd BODY-parameter signals in testing and research traffic come from fuzzing, analytics, stats, tracking, generated fields, compressed bodies, or intentionally noisy endpoints. Treat them as derived-field hygiene unless the host/endpoint and helper field matter to the analysis objective.
 - Exporter `stats_snapshot` data, LogPanel summaries, session stop Stats JSON, and `parameter_integrity_detail` documents are validation surfaces. LogPanel gives the bottom line and exact wiki anchor; OpenSearch drill-down is optional and useful only when the affected derived data may matter.
 
@@ -41,10 +41,11 @@ This section helps answer the first question raised by an integrity log: **was r
 
 This distinction separates derived-field adjustments from raw evidence loss:
 
-- **Raw evidence:** Files preserve full `body.b64` and the captured length. Database documents normally do too; when search-only pressure fitting activates, `body.b64` can contain a retained prefix while `body.length` stays the original wire length and `body.truncated=true` marks the difference. For compressed HTTP bodies, optional `body.text` is the agent-readable decoded/decompressed view when the exporter can safely derive one.
-- **Derived text:** `body.text` is searchable and useful for LLM/agent workflows, but it is conditional. A missing `body.text` usually means the body was binary, unsupported, too risky to decode, or intentionally insight-gated.
+- **Wire evidence:** Files preserve full `body.b64` and the captured length. Database documents normally do too; when search-only pressure fitting activates, `body.b64` can contain a retained prefix while `body.length` stays the original wire length and `body.truncated=true` marks the difference.
+- **Decoded evidence:** `body.decoded_b64` preserves the deepest successful progressive decode, even if the remaining representation is binary or a later encoding layer fails. `body.content_encoding.applied`, `.remaining`, and `.complete` make partial decoding explicit. Up to eight layers are attempted with an 8 MiB expanded-output bound per layer.
+- **Derived text:** `body.text` is searchable and useful for LLM/agent workflows, but it is conditional and derives from the deepest decoded bytes. A missing `body.text` usually means the representation is binary or the media type is not appropriate for text extraction; it does not mean the bytes were thrown away.
 - **Derived parameters:** `request.parameters` is a search helper built from Montoya parameter APIs plus exporter safeguards. It may be capped, supplemented, or intentionally incomplete while raw body bytes remain complete.
-- **Best-effort metadata:** Repeater tab/group fields and timing on non-Proxy live paths depend on Montoya/Swing surfaces. Token-bound live Proxy HTTP uses the exact Proxy History field contract described below. Null on a documented best-effort field can mean "not safely attributable," not "export failed."
+- **Best-effort metadata:** Repeater tab/group fields and timing on non-Proxy live paths depend on Montoya/Swing surfaces. Token-bound live Proxy HTTP attempts exact Proxy History enrichment during the bounded window described below; a complete downstream exchange can still export with null History-only fields when no unique match is available. Null on a documented best-effort field can mean "not safely attributable," not "export failed."
 - **Export Stats:** exporter `stats_snapshot` and `parameter_integrity_detail` documents explain what happened during export; they are not application traffic evidence.
 
 #### Logging
@@ -154,6 +155,8 @@ The Traffic index, Sitemap HTTP documents, Findings `requests_responses`, and Fi
 - `response.header_attributes.date` is a typed helper for the standard response `Date` header. The raw header row remains in `response.headers`; common HTTP date strings are indexed as dates, while malformed dates are preserved in `_source` and skipped from the date index instead of rejecting the document.
 - Removed dynamic HTTP header fields include `request.header.<name>` and `response.header.<name>`. Use nested header rows instead.
 
+WebSocket traffic uses `websocket.message_type` for the type supplied by Burp and `websocket.inferred_message_type` for the exporter's payload-byte classification. Historic Proxy WebSocket rows expose `websocket.history_has_edited_payload`; live Proxy frames expose `websocket.change_stages` when both received and about-to-be-sent payloads were observed. `websocket.payload.b64` remains the byte-preserving representation even when text is unavailable.
+
 #### Field Selection and Partial Export
 
 - The Fields panel controls document `_source`, not the search database mapping. Unchecked optional leaves are stripped before database/file export; required fields remain.
@@ -163,12 +166,12 @@ The Traffic index, Sitemap HTTP documents, Findings `requests_responses`, and Fi
 
 #### Mapping and Field Guarantees
 
-- Indexes are created on **Start** with **fixed, bundled mappings** (not user-editable). Mapping JSON under `src/main/resources/opensearch/mappings/` is applied at index creation only.
+- Indexes are created on **Start** with **fixed, bundled mappings** (not user-editable). Mapping JSON under `src/main/resources/search/mappings/` is applied at index creation only.
 - Document shape is built in Java. The mapping describes what OpenSearch can index; it does not decide which fields producers emit.
 - The **Fields** panel controls document `_source` only. Unchecked optional leaves are stripped before export; the index schema is unchanged.
 - Required metadata fields (`meta.schema_version`, `meta.extension_version`, `meta.indexed_at`) are always present on exported documents.
-- Files preserve complete body evidence. Database pressure fitting may shorten `body.b64` / `body.text` while preserving original body length and setting `body.truncated=true` plus `meta.search_truncated=true`.
-- **Upgrade / schema mismatch:** If indexes predate an extension upgrade, delete affected indexes and **Start** again so current bundled mappings apply (for example two-layer `body.b64` + optional `body.text`).
+- Files preserve complete body evidence. Database pressure fitting may shorten `body.b64`, `body.decoded_b64`, and `body.text` while preserving original wire length and setting `body.truncated=true` plus `meta.search_truncated=true`.
+- **Upgrade / schema mismatch:** If indexes predate an extension upgrade, delete affected indexes and **Start** again so current bundled mappings apply (including `body.b64`, `body.decoded_b64`, `body.content_encoding.*`, and optional `body.text`).
 
 #### Export size limits
 
@@ -177,7 +180,7 @@ These limits prevent one derived field or document from destabilizing the export
 | Mechanism | Effect | Threshold | Integrity impact |
 | --------- | ------ | --------- | ---------------- |
 | URL / BODY parameter lists | Keeps the first 1,000 structured parameters. Raw URL and body evidence remain available unless the separate search-pressure fitter later activates. | 1,000 entries per source/type | Derived parameter enumeration can be incomplete. |
-| Content-Encoding decompression | Refuses an expanded decoded view above the safety cap; wire `body.b64` remains available. | 8 MiB per decompression step | `body.text` may be absent; captured wire body remains. |
+| Content-Encoding decompression | Stops safely at the first unsupported, malformed, or over-limit layer; wire `body.b64` and the deepest successful `body.decoded_b64` remain available. | 8 MiB per step; 8 layers | `body.content_encoding.remaining` explains unfinished work; `body.text` may be absent while binary decoded bytes remain. |
 | Mapping `ignore_above` | Keeps the value in `_source` but omits the over-long keyword term from exact search, sorting, and aggregation. | 8,191 characters on guarded keyword fields | Exact `.raw` queries may miss the value; `_source` retains it. |
 | Live database bulk budget | Derives a search-only fitted copy, prefix-truncating bodies/payloads and then other large fields/lists as needed. | Adaptive 512 KiB-5 MiB request ceiling | Indexed payload can be incomplete; `truncated=true`, original length, and `meta.search_truncated=true` make this queryable. Files remain full fidelity. |
 | Absolute maximum fit | Permanently rejects a search document only when the smallest supported fitted shape still exceeds 5 MiB. | 5 MiB | Database document is absent; rich ERROR and `max_fit_exceeded` reason identify it. Files copy remains unchanged. |
@@ -243,41 +246,40 @@ For a broad check that any helper was ignored, use:
 | **New export run** | Cross-run | New preparation creates new UUIDs. Append-mode Files output retains earlier pairs and adds the new run's pairs; destination `_count` can therefore grow across runs. |
 | **Repeater Tabs `captureKey` / fingerprint** | Single export run | Suppresses duplicate startup tab captures when hooks or Swing walks observe the same tab again. |
 | **Findings / Sitemap periodic seen keys** | Single export run | Thirty-second polls skip rows already exported this session; finding keys include issue detail so distinct issues are not collapsed. |
-| **Proxy WebSocket live poll cursor** | Single export run | Exports only frames after the current history cursor. |
+| **Proxy WebSocket live callbacks** | Single export run | Exports final frames observed while the Proxy source and export run are active. |
 
 Files integrity and manual destination upload responsibilities: [Config Panel - Formats](Config-Panel#formats) and [Manual Bulk API upload](Config-Panel#manual-bulk-api-upload). Stats counter and `_count` interpretation: [Stats Panel - Export accounting](Stats-Panel#export-accounting-and-diff-validation).
 
 ## Live Proxy History-field correlation
 
-Live Proxy HTTP traffic has two useful moments in Burp:
+Live Proxy HTTP traffic has several useful moments in Burp:
 
-1. the global HTTP response callback, where the exporter can build the live request/response document; and
-2. the Proxy History row, where Burp exposes the authoritative History identity, listener, edit-state, and timing metadata.
+1. Proxy request/response callbacks, which expose received and about-to-be-sent representations;
+2. the global HTTP response callback, where the exporter can build the live exchange document; and
+3. the Proxy History row, where Burp exposes History identity, listener, edited status, and timing metadata.
 
-Those callbacks use different ID namespaces. The exporter therefore does **not** join them by `messageId`, URL, method, timestamp proximity, byte equality, or FIFO order. At the global HTTP request callback it appends a namespaced UUID marker to Burp annotations. Proxy-specific callbacks carry the same annotations through the Proxy pipeline. The background reconciler searches token-bearing History rows and accepts exactly one matching row with the expected Proxy listener.
+Those callbacks use different ID namespaces. The exporter therefore does **not** join them by `messageId`, URL, method, timestamp proximity, or FIFO order. At the global HTTP request callback it appends a namespaced UUID marker to Burp annotations. Proxy-specific callbacks carry the same annotations through the Proxy pipeline. The background reconciler first searches token-bearing History rows and can fall back to a uniquely matching final-request/listener/time candidate. It never chooses arbitrarily between multiple candidates.
 
 ### Field contract
 
-After an exact bind, every live Proxy document contains these keys, built through the same
-History-field helpers used by Proxy History export:
+The exported request and response are the furthest downstream representations observed: request-to-be-sent and response-to-be-sent when Burp exposes them. Originals are not emitted as extra documents because they were not necessarily sent or delivered. The `burp.proxy` fields describe what metadata and comparisons were actually observable:
 
-| Field | History source |
-| ----- | -------------- |
-| `burp.proxy.history_id` | `ProxyHttpRequestResponse.id()` |
-| `burp.proxy.listener_port` | `ProxyHttpRequestResponse.listenerPort()` |
-| `burp.proxy.request_is_edited` | Burp edited flag plus original/final request comparison |
-| `burp.proxy.response_is_edited` | Burp edited flag plus original/final response comparison |
-| `burp.timing.req_sent` | `TimingData.timeRequestSent()` with the History item time fallback |
-| `burp.timing.end` | request-sent time plus request-to-response-end duration |
-| `burp.timing.req_sent_to_res_start` | `TimingData.timeBetweenRequestSentAndStartOfResponse()` |
-| `burp.timing.req_sent_to_res_end` | `TimingData.timeBetweenRequestSentAndEndOfResponse()` |
+| Field | Meaning |
+| ----- | ------- |
+| `burp.proxy.history_id` | `ProxyHttpRequestResponse.id()` after a unique History bind; otherwise null |
+| `burp.proxy.listener_port` | Proxy listener port when observed, including before History enrichment |
+| `burp.proxy.history_is_edited` | Burp's edited flag on the bound History row; null when no History row was bound |
+| `burp.proxy.request_change_stages` | `RECEIVED_TO_SENT` when both stages were observed and differ; empty when observed and equal; null when comparison was unavailable |
+| `burp.proxy.response_change_stages` | Ordered `UPSTREAM_TO_RECEIVED` and/or `RECEIVED_TO_SENT` changes; empty when all observed stages were equal; null when comparison was unavailable |
+| `burp.timing.req_sent` | History timing when bound; otherwise unavailable |
+| `burp.timing.end` | History request-sent time plus request-to-response-end duration when bound |
+| `burp.timing.req_sent_to_res_start` | History request-to-response-start duration when bound |
+| `burp.timing.req_sent_to_res_end` | History request-to-response-end duration when bound |
 
 `burp.message_id` remains the live HTTP handler's source-local ID. It is useful metadata, but it is
 not the Proxy History join key.
 
-The marker is private transport metadata. After binding, the exporter removes only its generated
-marker from the latest live and History annotation values. User notes remain in Burp and
-`burp.notes`; the generated marker is also redacted if a document is built before cleanup.
+The marker is private transport metadata. The exporter removes only its generated marker from the latest live and History annotation values. User notes remain in Burp and `burp.notes`; the generated marker is independently redacted from any document built before cleanup. Proxy WebSocket live frames follow the same downstream principle and record observable changes in `websocket.change_stages`; History WebSocket snapshots retain Burp's History edit metadata but do not invent unavailable live stages.
 
 ### Asynchronous path and Burp latency
 
@@ -286,59 +288,56 @@ The correlation path is deliberately outside Burp's traffic-critical work:
 - request/response callbacks perform bounded in-memory marker and admission bookkeeping;
 - callbacks never scan Proxy History, estimate the full document size, write spool files, or wait for OpenSearch/Files;
 - one coalesced background worker reads newly appended History rows in the normal case;
-- defensive all-History scans are limited to fresh misses and the slower durable-recovery lane;
-- destination queue handoff occurs only after binding and marker cleanup.
+- defensive all-History scans are limited to fresh misses and the slower disk-backed lane;
+- destination queue handoff occurs after exact enrichment or after the bounded History-unavailable fallback and marker cleanup.
 
 The request and response passing through Burp are not delayed for correlation. Only visibility in the export destination can lag while the matching History row is joined.
 
-Callback boundaries are fail-open for Burp: an exporter runtime exception is logged and the document is withheld rather than propagating the exception into Burp traffic processing or exporting incomplete History metadata.
+Callback boundaries are fail-open for Burp: an exporter runtime exception is logged without propagating into Burp traffic processing. Correlation never delays or blocks the proxied exchange.
 
-### Memory, durability, and restart
+### Memory, temporary spooling, and restart
 
-Fresh completed responses wait in memory for up to **15 seconds** under normal heap conditions.
+Fresh completed responses wait for History enrichment within a **15-second correlation window**.
 That duration begins after the response document is admitted; it is not measured from request send.
-Heap pressure can cause earlier persistence. Once durable, the heavy document map is released from
-the in-memory pending entry and loaded from disk only when binding or handoff needs it.
+Heap pressure can cause earlier temporary spooling. Once spooled, the heavy document map is released
+from the in-memory pending entry and loaded from disk only when binding or handoff needs it.
 
-Durable files are project-owned JSON envelopes under
-`{java.io.tmpdir}/burp-exporter/proxy-correlation`. They preserve the document, marker identity,
-generation, source metadata, estimated size, and bind/cleanup state. Recovery hydrates one envelope
-at a time so Start does not build a second full in-memory copy of the durable backlog.
+Spool files are current-run JSON envelopes below the active extension instance and Burp project:
+`{java.io.tmpdir}/burp-exporter/instances/<instance-id>/projects/<project-id>/proxy-correlation`.
+The root and all managed children must be non-symlink, owned by the running principal, and restricted
+to that owner. Every extension instance holds an operating-system ownership lock; startup removes
+only abandoned unlocked instance trees.
 
-The exporter-managed **1 GiB** storage ceiling is partitioned:
+The exporter-managed **1 GiB per-project** storage ceiling is partitioned across concurrent instances:
 
 - **768 MiB** for ordinary live-traffic spill;
 - **256 MiB** for unresolved Proxy correlation.
 
-The free-space guard separately preserves **1 GiB** of free disk on the volume. A rejected durable
-write remains pending and retries with backoff; `Spool / Explicit Failures` and Log identify the
-condition.
+The free-space guard separately preserves **1 GiB** of free disk on the volume. Cross-process quota
+files serialize reservations. A rejected spool write remains pending within the active run and
+retries with backoff; `Spool / Explicit Failures` and Log identify the condition.
 
 ### Stop, restart, and delivery ownership
 
 The first Stop click closes new correlation intake, then waits within the shared shutdown budget
 for response callbacks admitted before Stop. The active export run token remains valid while
-already accepted destination work drains. Unresolved correlation entries are persisted by an
-idempotent background owner, and Stop/unload make bounded waits for that owner.
+already accepted destination work drains. Stop then discards unresolved memory and spool state.
 
-On the next Start, durable entries rejoin a slower cold lane. They do not force every fresh live
-request to rescan all History. Reconciliation epochs fence old or blocked workers so a previous run
-cannot offer into or mutate a later generation.
-
-Destination queue rejection does not complete the entry: the already-bound document remains
-durable and retries handoff. Successful handoff retires the spool file through a delivered
-tombstone and bounded in-memory completion guard so a stale Stop-persistence snapshot cannot
-recreate it. Corrupt owned entries are renamed with `.corrupt`, excluded from pending counts, and
-reported as spool failures; valid sibling entries continue recovering.
+The next Start always opens a clean correlation generation after discarding stale in-memory and
+on-disk state. Interrupted or crashed-run files are never replayed. Generation fencing prevents old
+or blocked workers from offering into or mutating a later run. Successful handoff retires the spool
+file; unload releases the instance lock and removes its disposable tree on a best-effort basis.
 
 ### Accuracy and troubleshooting rules
 
-- **No incomplete fallback:** no timeout exports a live Proxy document missing the eight-field
-  History contract.
-- **Exactly one row:** zero matches remain pending; multiple matching rows are an error and remain
-  pending.
+- **Preserve downstream traffic evidence:** after the correlation window, an otherwise complete
+  final exchange is exported even when History-only identity/timing/edit metadata is unavailable.
+- **Never guess a History row:** a unique token or fallback candidate enriches the document; zero or
+  multiple candidates leave History-only fields unavailable rather than selecting arbitrarily.
 - **Listener validation:** a token row from another Proxy listener is rejected.
 - **Generation fencing:** responses from an inactive generation cannot enter the next run.
+- **No cross-run replay:** Stop, unload, and startup cleanup discard unresolved spill/correlation
+  state instead of exporting it during a later run.
 - **No token disclosure:** normal Log lines identify generation, callback `messageId`, counts, and
   failure reason without printing the private marker or spool filename.
 
@@ -350,8 +349,8 @@ Operational surfaces:
 
 For a healthy controlled run, **HTTP Marked / Responses** should balance, **Bound / Eligible**
 should converge, pending counts should return to zero, and lookup/cleanup/spool/explicit failures
-should remain zero. A non-zero durable count with no failures means exact History binding is still
-pending, not that an incomplete document was exported.
+should remain zero. A non-zero durable count means current-run work temporarily moved out of heap;
+it is not persistent storage and does not survive the run boundary.
 
 ## Parameter integrity messages
 
@@ -395,7 +394,7 @@ These entries say the exporter preserved raw evidence while adjusting a derived 
 ##### body_params_truncated
 
 **Definition:** more than 1,000 BODY parameters; first 1,000 kept in `request.parameters`.
-**Impact:** No raw loss; wire body and `body.text` when present stay complete.
+**Impact:** No raw loss; wire `body.b64`, decoded `body.decoded_b64` when present, and eligible `body.text` stay available.
 **When it matters:** in-scope endpoints where parameter count or names after the cap matter.
 **Validate:** `event.type:parameter_integrity_detail AND event.data.category:body_params_truncated` | Stats: BODY cap rows | Detail: `event.data.urls`
 
@@ -432,7 +431,7 @@ These entries say the exporter preserved raw evidence while adjusting a derived 
 **Definition:** WARN — BODY enumeration skipped for declared form/multipart though inference was not binary.
 **Impact:** The raw body remains available; this is unusual on application traffic.
 **When it matters:** any occurrence on in-scope application traffic.
-**Validate:** Log search `BODY enumeration skipped despite declared form`; compare raw `body.b64` / `body.text`.
+**Validate:** Log search `BODY enumeration skipped despite declared form`; compare wire `body.b64`, decoded `body.decoded_b64`, chain metadata, and `body.text`.
 
 #### No raw data lost; derived field adjusted
 
@@ -473,12 +472,14 @@ User-visible outcomes from export-efficiency work. Log signals: [Log Panel](Log-
 
 - Queue-backed traffic export with bounded memory and explicit backpressure
 - Live Proxy correlation performs only bounded admission on Burp callbacks; History lookup,
-  document sizing, durable persistence, and destination handoff run asynchronously
+  document sizing, temporary spooling, and destination handoff run asynchronously
 - Prepare-once documents reused for OpenSearch, file, Traffic Spill, and retry paths
 - If the live byte budget shrinks while a bulk waits for pacing, derived search copies are re-fitted and re-split before HTTP; original prepared documents and Files output stay unchanged.
 - Soft Outage paces the destination; **Traffic Spill** absorbs live-traffic overflow until **Full** (then reject new live traffic — preserve earliest; not drop-oldest). Snapshot indexes do not disk-spill.
-- Exporter-managed storage remains capped at **1 GiB**, partitioned into **768 MiB** for Traffic
-  Spill and **256 MiB** for unresolved live Proxy correlation
+- Exporter-managed storage is owner-restricted, instance-locked, and capped **per Burp project** at
+  **1 GiB** across concurrent instances: **768 MiB** for Traffic Spill and **256 MiB** for live Proxy correlation
+- Run-scoped spill/correlation artifacts are disposable: Stop/unload clears current-run state and startup discards abandoned crash artifacts instead of replaying them
+- Search-destination diagnostics redact known credentials and echoed secret values, cap response-body previews at 4 KiB, cap assembled response diagnostics at 8 KiB, and summarize exceptions without unbounded stack traces
 - Adaptive batch sizing under cluster stress; shared soft outage + cooldown (5s → 15s → 30s → 60s) and shared AIMD bulk byte budget across OpenSearch / Amazon OpenSearch / Elasticsearch; bounded retry queues and outage mode
 - Parallel snapshot export with shared chunk tuning, per-lane prepared-byte/throughput history for the next startup slice allowance, and periodic deduplication
 
@@ -489,18 +490,20 @@ Implementation detail (orchestration, traffic offload/batching, batch controller
 | Symptom | Look here |
 | ------- | --------- |
 | No cluster / connection refused | [OpenSearch Home](https://github.com/AnomalousVectors/opensearch/wiki); Config **Test Connection** tooltip |
+| Base URL rejected before connection | Supply only an absolute HTTP(S) root endpoint: scheme, host, and optional port. Remove paths, query strings, fragments, and embedded credentials. [Config — Destinations](Config-Panel#destinations) |
 | Start fails on existing index settings | When Log names a confirmed mismatch, the index uses shard, replica-allocation, or refresh settings that do not match the selected deployment. Start does not mutate or delete it; correct the settings or delete/recreate the index. HTTP 401/403 on the optional `_settings` inspection now warns and continues unverified for least-privilege principals. [Config - Control actions](Config-Panel#control-actions) |
 | Authorization disappears during a run | Database enters Authorization Recovery instead of stopping. Queued retries remain retained; automatic probes use increasing backoff. After access returns, selected index settings/mappings are revalidated and reproducible snapshots are replayed to Database only when the cluster changed or indexes were recreated. [Config - Credential lifetime](Config-Panel#credential-lifetime-and-mid-run-auth-failures); [Log - Export retries](Log-Panel#export-retries-and-outage) |
 | Backlog done but database not caught up | [Log — Run health](Log-Panel#run-health); [Stats — Failures vs Recovered](Stats-Panel#file-counts-and-database-counts) |
-| Live Proxy documents absent or delayed | Check Stats **HTTP Marked / Responses**, **Bound / Eligible**, pending memory/durable counts, and all correlation failure rows. A durable pending entry is waiting for its exact History row and is not exported partially. [Live Proxy correlation](#live-proxy-history-field-correlation) |
-| Live Proxy durable count keeps growing | Check Log `[ProxyCorrelation]` warnings/errors, Proxy History availability, listener mismatches, the 256 MiB correlation-spool share, and free disk. Compare History Lookups / Matched Rows before restarting. [Stats — Proxy Correlation](Stats-Panel#proxy-correlation) |
+| Live Proxy documents absent or delayed | Check Stats **HTTP Marked / Responses**, **Bound / Eligible**, pending memory/durable counts, and all correlation failure rows. Exact History enrichment is attempted for 15 seconds; a complete downstream exchange can then export with History-only metadata unavailable. [Live Proxy correlation](#live-proxy-history-field-correlation) |
+| Live Proxy durable count keeps growing | Check Log `[ProxyCorrelation]` warnings/errors, Proxy History availability, listener mismatches, the 256 MiB per-project correlation-spool share, and free disk. The count is current-run temporary storage and will not replay after Stop. [Stats — Proxy Correlation](Stats-Panel#proxy-correlation) |
 | No `[SnapshotExport]` after **Start** | [Log — Run checklist](Log-Panel#run-checklist-startup-and-snapshot-lines) |
 | Amazon throughput gap / chart lull | [Log — Amazon signals](Log-Panel#amazon-opensearch-signals); [Stats — Database Capacity](Stats-Panel#database-capacity); [Stats FAQ](Stats-Panel#amazon-opensearch-search-destination-faq) |
 | Soft outage / shared cooldown / "export stopped?" | [Stats FAQ](Stats-Panel#amazon-opensearch-search-destination-faq); capacity pressure uses pacing, while repeated AUTH pauses for automatic recovery without disabling Database |
 | Remote Database: chart lull / Failures ahead of Recovered | [Config — Monitoring remote database exports](Config-Panel#monitoring-remote-database-exports); wait for backlog + recovery (often >> 5 minutes); [Stats — Database Capacity](Stats-Panel#database-capacity) |
 | Soft Outage + Traffic Spill Ready/In use/Full | Soft Outage paces; Traffic Spill absorbs live overflow until Full (reject new). [Stats — Overview](Stats-Panel#overview), [Stats — Traffic Spill](Stats-Panel#traffic-spill), [Config — Monitoring](Config-Panel#monitoring-remote-database-exports) |
 | Stop took too long / Permanent Drops on Stop | Graceful Stop ~20s wall-clock; undrained retries become Permanent Drops; second Stop is force-abort. [Config — Control actions](Config-Panel#control-actions) |
-| **Failures** > **Recovered** after **Stop** | Retry a few **Stop**/**Start** cycles first; then [Files alone](Config-Panel#file-only-fallback) — not Files+Database under pressure |
+| **Failures** > **Recovered** after **Stop** | Review **Permanent Drops** and Stop logs. Undrained retry work is discarded at the run boundary; a later Start does not resume it. Use [Files alone](Config-Panel#file-only-fallback) for a separately importable fallback rather than Files+Database under pressure. |
+| Credentials or destination values appear in diagnostics | Current destination paths redact known session credentials, sensitive headers/parameters, and common echoed-field patterns. Preserve the log and treat any remaining secret exposure as a bug. [Log — What to expect](Log-Panel#what-to-expect) |
 | Temporary / session credentials mid-run | Prefer Amazon **IAM SigV4 - Profile**; [Config — Credential lifetime](Config-Panel#credential-lifetime-and-mid-run-auth-failures) |
 | DEBUG `[ParameterIntegrity]` | Hover Stats row; [Parameter integrity messages](Reference#parameter-integrity-messages) |
 | ERROR / `[PERMANENT]` | [Log — Indexing failures](Log-Panel#indexing-failures-ingestion) |

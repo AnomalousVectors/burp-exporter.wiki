@@ -6,7 +6,9 @@ The Burp **Extensions → Output** console stays quiet for routine export work; 
 
 ## Log panel UI
 
-Scrollable log with **level** filter (includes **TRACE**), **search**, and toolbar: **Copy**, **Save**, **Pause autoscroll**, **Clear**. Hover toolbar controls for detail. Pause autoscroll and incremental rendering keep the tab responsive under load.
+Scrollable log with **level** filter (includes **TRACE**), **search**, and toolbar controls for **Copy**, **Pause autoscroll**, and **Clear**. The context menu can copy the selection, current line, or all retained entries. There is no log-save command; use **Copy all** when you need to preserve the panel contents. Pause autoscroll and incremental rendering keep the tab responsive under load.
+
+The visible model retains at most **5,000 entries**. Delivery is time-sliced onto Swing's event thread so sustained logging does not monopolize the UI. **Clear** fences already queued UI delivery so pre-clear lines cannot reappear; it does not erase independently exported log events from the Exporter index. The Log panel and Exporter index are separate destinations with separate purposes.
 
 ## Where logs go
 
@@ -20,9 +22,10 @@ Scrollable log with **level** filter (includes **TRACE**), **search**, and toolb
 
 - No routine per-request or skip-reason logging (efficiency). Live Proxy correlation emits one DEBUG first-marker diagnostic per run and rate-limited failure summaries.
 - Indexing failures at **ERROR**.
-- Full HTTP request/response detail only for **Test Connection** and index creation (at **DEBUG** here, not the Burp console).
+- Search-destination HTTP diagnostics appear at **DEBUG** for connection tests, index setup, and transport troubleshooting. Authorization and other known credential material is redacted. Response bodies are diagnostic previews (up to **4 KiB**), and the complete assembled response diagnostic is capped at **8 KiB**; complete arbitrary response bodies and Java stack traces are not emitted by these paths.
 - During large snapshots, [EdtMonitor](https://github.com/AnomalousVectors/burp-exporter/blob/master/src/main/java/ai/anomalousvectors/tools/burp/utils/concurrent/EdtMonitor.java) may log EDT stack traces here if the tick budget is missed (panel-only; not indexed to OpenSearch).
 - After `[Export] Stopped.` or force-stop, run-scoped Log-panel output stays silent until the next **Start**; late transport completions cannot resume the finished run's accounting.
+- **Stop** and a later **Start** preserve the visible session log. Use **Clear** when you intentionally want an empty panel. Extension unload/reload or Burp restart creates a fresh extension session and does not restore the previous panel contents.
 
 ## Run health
 
@@ -42,8 +45,8 @@ Log and [Stats Panel](Stats-Panel) together show whether a run is caught up:
 A Files run logs whether each selected output was created or opened for append, including its baseline size. The normalized export directory is locked for the run so another exporter process cannot write there concurrently. Transient append failures can be retried only after a partial append is rolled back; File Counts / Copy expose Retry Attempts.
 
 Graceful **Stop** reports these phases: closing live correlation intake, waiting for admitted
-responses, persisting unresolved correlation entries, draining accepted traffic, clearing remaining
-queued traffic, draining retries when applicable, pushing final exporter stats, validating file
+responses, draining accepted traffic, clearing remaining queued traffic and run-scoped spill/correlation
+state, draining retries when applicable, pushing final exporter stats, validating file
 artifacts, and closing destination connections. Final Files validation checks file identity and
 expected `baseline + appended` size. Deletion, replacement, truncation, or unexpected growth logs
 an error and leaves that artifact **Integrity: Failed**; healthy artifacts finish **Integrity: OK**.
@@ -75,18 +78,17 @@ Findings startup summaries also reconcile **seen vs exported** issue counts, inc
 
 ## Live Proxy correlation lines
 
-Live Proxy HTTP export uses an asynchronous annotation-token join to the exact Proxy History row. The private token and durable spool filename are intentionally omitted from logs. Use generation, callback `messageId`, and counters to correlate events without exposing marker material.
+Live Proxy HTTP export uses an asynchronous annotation-token join to the exact Proxy History row. The private token and temporary spool filename are intentionally omitted from logs. Use generation, callback `messageId`, and counters to correlate events without exposing marker material.
 
 | Level / line | Meaning |
 | ------------ | ------- |
-| **INFO** `[ProxyCorrelation] Run opened:` | Correlation generation opened after Start bootstrap. Includes current pending count, entries recovered from disk, durable pending count, and marker source. |
+| **INFO** `[ProxyCorrelation] Run opened:` | A fresh correlation generation opened after Start bootstrap. Pending state begins at zero; abandoned prior-run artifacts are discarded rather than recovered. |
 | **DEBUG** `First live Proxy HTTP request marked:` | First successfully marked request for the generation. This is one diagnostic per run, not per-request logging. |
-| **WARN** `Multiple Proxy History rows matched one marker` | Exact uniqueness failed. The document remains pending; it is not exported against an arbitrary row. |
-| **WARN** `Stop timed out waiting for HTTP response callbacks` | Stop's bounded response wait expired. The line includes generation, in-flight count, and wait duration; late callbacks finalize and persist asynchronously. |
-| **WARN** `Stop persistence did not finish within the remaining shutdown budget` | The background persistence owner is still active. Unload makes one additional bounded wait. |
-| **ERROR** `Live Proxy correlation rejected: reason=...` | Active traffic could not be admitted safely (`inactive_generation`, `missing_marker`, `unexpected_marker`, `duplicate_marker`, or `marker_attach_failed`). Includes generation, callback `messageId`, cumulative explicit failures, and suppressed repeats. No incomplete document is exported. |
-| **ERROR** durable spool lines | Serialization, write, load, initialization, quarantine, or completion retirement failed. Repeats are rate-limited; the line reports the failure category and cumulative/suppressed counts without token-bearing paths. |
-| **INFO** `[ProxyCorrelation] Run closed:` | Final run contract: Proxy/HTTP callbacks, marked/responses, unmarked tracked/pre-run responses, History lookups/matches, bound/eligible totals, memory/durable pending, spool totals/failures, and explicit failures. |
+| **WARN** `Multiple Proxy History rows matched one marker` | Exact uniqueness failed. The exporter does not pick an arbitrary row; after the bounded correlation window it can export the complete downstream exchange with History-only fields unavailable. |
+| **WARN** `Stop timed out waiting for HTTP response callbacks` | Stop's bounded response wait expired. The line includes generation, in-flight count, and wait duration; unresolved work is discarded during run cleanup and is not replayed later. |
+| **ERROR** `Live Proxy correlation rejected: reason=...` | Active traffic could not be admitted safely (`inactive_generation`, `missing_marker`, `unexpected_marker`, `duplicate_marker`, or `marker_attach_failed`). Includes generation, callback `messageId`, cumulative explicit failures, and suppressed repeats. |
+| **ERROR** spool lines | Serialization, write, load, initialization, cleanup, or quota handling failed. Repeats are rate-limited; the line reports the failure category and cumulative/suppressed counts without token-bearing paths. |
+| **INFO** `[ProxyCorrelation] Run summary (intake closing):` | Final current-run counters: Proxy/HTTP callbacks, marked/responses, unmarked tracked/pre-run responses, History lookups/matches, bound/eligible totals, memory/durable pending, spool totals/failures, and explicit failures. |
 
 Normal healthy interpretation:
 
@@ -95,7 +97,7 @@ Normal healthy interpretation:
 - Memory and durable pending return to zero after successful handoff.
 - Lookup, cleanup, spool, and explicit failure counters remain zero.
 
-A non-zero **Pending Durable** count without failures is not a partial export. The exact live document remains recoverable under `{java.io.tmpdir}/burp-exporter/proxy-correlation` and retries on a slower lane, including after Stop/restart. See [Reference — Live Proxy History-field correlation](Reference#live-proxy-history-field-correlation) and [Stats — Proxy Correlation](Stats-Panel#proxy-correlation).
+A non-zero **Pending Durable** count (the Stats UI label for temporary current-run overflow) means correlation moved document state out of heap for this run only. It reaches zero through exact binding, bounded History-unavailable fallback, or Stop cleanup — not recovery after Stop/restart. See [Reference — Live Proxy History-field correlation](Reference#live-proxy-history-field-correlation) and [Stats — Proxy Correlation](Stats-Panel#proxy-correlation).
 
 ## Pressure and overflow lines
 
@@ -166,4 +168,4 @@ All index pushes go through [IndexingRetryCoordinator](https://github.com/Anomal
 - **Classic outage (unreachable):** When health probes see the destination as unreachable (not soft capacity pressure), docs still queue; log once then throttle probes; clear when reachable and the queue drains. Soft outage vs AUTH classification is under **Capacity pressure** above - AUTH pauses for automatic recovery; capacity gateway timeouts use shared pacing.
 **Start flow:** On Start, upstream OpenSearch, Elasticsearch, and Amazon OpenSearch run a preflight connection test, create selected indexes explicitly before any documents are pushed, then use shared bulk HTTP paths for indexing. Existing indexes are accepted when their deployment-relevant shard, replica-allocation, refresh settings, and required mapping fields match the bundled definition; extra dynamic mapping fields are allowed. A confirmed mismatch fails Start without modifying or deleting the index. When a least-privilege principal receives HTTP 401/403 specifically on the optional `_settings` read, Log warns that compatibility was not verified and Start continues. Amazon OpenSearch IAM requests are SigV4-signed with `es` for hosted/domain endpoints and `aoss` for serverless/collection endpoints. This keeps mappings stable before export begins. OpenSearch Dashboards or Kibana Discover may still hit highlighting limits on very large body fields. If index creation or a completed compatibility validation fails, the UI reverts to stopped.
 
-**Body-field mapping parse errors:** The index may have been created under an older extension version. Recreating the affected index on the next **Start** applies the current bundled mappings. Body shape (`body.b64`, optional `body.text`): [Config Panel - Body Content-Encoding](Config-Panel#body-content-encoding-decompression-llm-oriented-export).
+**Body-field mapping parse errors:** The index may have been created under an older extension version. Recreating the affected index on the next **Start** applies the current bundled mappings. Body shape (`body.b64`, optional `body.decoded_b64`, `body.content_encoding.*`, and optional `body.text`): [Config Panel - Body Content-Encoding](Config-Panel#body-content-encoding-decompression-llm-oriented-export).

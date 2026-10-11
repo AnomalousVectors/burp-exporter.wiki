@@ -37,33 +37,38 @@ On **Burp Suite Community Edition**, Config disables sources and traffic tools t
 
 ### Snapshot notes
 
-- **Snapshots vs live** — Proxy History and Repeater Tabs run once at **Start**; Sitemap and Findings refresh on an interval while export runs; Proxy live WebSocket polls during the run.
+- **Snapshots vs live** — Proxy History and Repeater Tabs run once at **Start**; Sitemap and Findings refresh on an interval while export runs; Proxy live WebSocket callbacks export frames observed during the run.
 - `NULL` **and** `FALSE_POSITIVE` severities are not exported and do not appear in the UI.
 - Snapshot backlog lines in the Log panel report `seen`, `exported`, and skip counts per source — handy when export scope is narrow.
 - Findings, Sitemap, Proxy History, and historic Proxy WebSocket work share one ordered startup coordinator. Each source starts with a 50-item slice, targets about 15 seconds per completed slice, and adapts within 1-250 items from its own prepared-byte and throughput history. A completed slice that severely overruns the target can shrink the next allowance immediately; the current slice is never interrupted. Each source then yields to the next lane. Only one heavy snapshot engine run executes at a time, which bounds prepared-document memory while allowing every source to make progress.
 
 ### Live Proxy HTTP correlation
 
-When **Traffic → Proxy** is selected, each live Proxy HTTP exchange is exported only after it matches its exact Burp Proxy History row. The live document then carries the same Proxy identity, edit-state, listener, and timing values available from History. **Proxy History** startup export remains a separate one-shot path.
+When **Traffic → Proxy** is selected, each live Proxy HTTP exchange is captured only during the current export run. The exporter first tries to bind it to the exact Burp Proxy History row so the document can carry History identity, edit-state, listener, and timing values. **Proxy History** remains a separate, explicitly selected one-shot startup snapshot.
 
-Documents can appear in the export destination slightly after Burp receives the response while that History join completes. That export-side delay does **not** delay traffic passing through Burp: request/response callbacks do only bounded in-memory admission; History lookup, document sizing, durable persistence, and destination handoff run on exporter workers.
+Documents can appear in the export destination slightly after Burp receives the response while that History join completes. That export-side delay does **not** delay traffic passing through Burp: request/response callbacks do only bounded in-memory admission; History lookup, document sizing, temporary spooling, and destination handoff run on exporter workers.
 
-The join uses a private annotation marker. After binding, the exporter removes that marker from Burp notes and from the exported document; existing user notes are preserved. Live documents are not exported with a partial History-field fallback. Unresolved exchanges stay pending instead — first in memory, then in exporter-managed durable storage when needed — and can survive **Stop** or an extension restart for a later **Start**.
+The join uses a private annotation marker. After binding, the exporter removes that marker from Burp notes and from the exported document; existing user notes are preserved. If no unique History row is available after the **15-second correlation window**, an otherwise complete downstream request/response exchange is still exported, while History-only fields remain unavailable. This prioritizes the traffic evidence without guessing metadata.
 
-History-backed fields after an exact bind:
+Proxy enrichment and observable-stage fields (History identity/timing values remain null when no exact bind is available):
 
 - `burp.proxy.history_id`
 - `burp.proxy.listener_port`
-- `burp.proxy.request_is_edited`
-- `burp.proxy.response_is_edited`
+- `burp.proxy.history_is_edited`
+- `burp.proxy.request_change_stages`
+- `burp.proxy.response_change_stages`
 - `burp.timing.req_sent`
 - `burp.timing.end`
 - `burp.timing.req_sent_to_res_start`
 - `burp.timing.req_sent_to_res_end`
 
-Fresh entries normally bind against newly appended History rows in near real time. After **15 seconds**, unresolved entries become durable and move to a slower recovery lane; that threshold is for memory retention, not permission to export incomplete data.
+The exported request and response are the furthest downstream representations the live Proxy callbacks expose: the request about to be sent and the response about to be returned to the client. The exporter does not emit unsent originals as additional documents. When all comparison points are observable, `burp.proxy.request_change_stages` and `burp.proxy.response_change_stages` report byte changes at `RECEIVED_TO_SENT` and, for responses, `UPSTREAM_TO_RECEIVED`. An empty list means the observed stages were equal; `null` means the comparison was unavailable. Proxy WebSocket live frames follow the same downstream rule and expose their own `websocket.change_stages`. History-only snapshots do not expose all live callback stages, so their stage fields can be null.
 
-Durable entries live under `{java.io.tmpdir}/burp-exporter/proxy-correlation` (for example `/tmp/burp-exporter/proxy-correlation` on Linux, `$TMPDIR/burp-exporter/proxy-correlation` on macOS, or `%TEMP%\burp-exporter\proxy-correlation` on Windows). The shared **1 GiB** exporter-managed-storage ceiling reserves **768 MiB** for ordinary traffic spill and **256 MiB** for unresolved Proxy correlation. The separate free-space guard still preserves **1 GiB** of free space on the volume.
+Fresh entries normally bind against newly appended History rows in near real time. Temporary spooling can move a pending document out of heap while the current run is still resolving it. The spool is an overflow mechanism, not persistent export state: **Stop**, extension unload, and the next **Start** discard unresolved prior-run artifacts. Nothing is replayed across export runs.
+
+Temporary entries live in a protected, owner-restricted instance tree below `{java.io.tmpdir}/burp-exporter/instances/<instance-id>/projects/<project-id>/proxy-correlation`. Each loaded extension instance holds an operating-system ownership lock. Startup removes abandoned unlocked instance trees but never traverses a tree whose owner lock is still held. Symlink, ownership, and private-permission checks fail closed before sensitive writes.
+
+The exporter-managed ceiling is **per Burp project**, including concurrent extension instances: **768 MiB** for ordinary traffic spill plus **256 MiB** for Proxy correlation (**1 GiB total per project**). Cross-process quota files serialize reservations. The separate free-space guard still preserves **1 GiB** free on the volume.
 
 Related panels: [Log Panel — Live Proxy correlation lines](Log-Panel#live-proxy-correlation-lines), [Stats Panel — Proxy Correlation](Stats-Panel#proxy-correlation), and [Reference — Live Proxy History-field correlation](Reference#live-proxy-history-field-correlation).
 
@@ -79,7 +84,9 @@ Burp does not expose Repeater tabs through the Montoya API, so this path is **be
 2. **Context-menu fallback** — a Repeater-only context-menu path for manual capture when hooks alone miss a tab.
 3. **Startup Swing tab walk** — on **Start**, two delayed passes (about 350 ms and 1.6 s later) walk Burp's Repeater UI on the EDT: select the Repeater tool, incrementally visit nested tab panes so each tab's editors bind, then **restore your prior tool and tab selections**. We do not intentionally switch Pretty / Raw / Hex / Render views.
 
-Captured pairs are cached for the extension session, de-duplicated per run, and exported to the **traffic** index with `tool=Repeater Tabs` when that source is selected.
+Each pass owns a restoration stack and checks the active export generation between steps. Stop, unload, cancellation, or a traversal failure prevents later selections and still makes a best-effort restoration of the previously selected Burp tool and Repeater tabs. Because Burp's unload confirmation dialog can outlast a scheduled pass, unload cancellation is best-effort; the extension never treats a stale pass as part of a later run.
+
+Captured pairs are cached for the extension session, de-duplicated per run, and exported to the **traffic** index with `tool=Repeater Tabs` when that source is selected. The walker treats only top-level standalone tabs and the child tabs inside Repeater groups as exportable slots; group containers and request/response editor tabs such as Pretty, Raw, Hex, Render, or Hackvertor are not exported as Repeater tabs.
 
 **Dedupe and metadata**
 
@@ -92,6 +99,7 @@ Captured pairs are cached for the extension session, de-duplicated per run, and 
 
 - `[StartupExport] Repeater Tabs:` — startup walk scheduled and session opened.
 - `[SnapshotExport] Repeater Tabs:` - per-pass capture and delivery counts. A `capture complete` line with `delivery_pending=true` means Burp tab discovery has finished while queued destination delivery is still settling. The aggregate Traffic startup completion line refreshes those counters before reporting the final reconciled totals.
+- DEBUG startup-pass lines report Repeater tab **containers**, selection changes, and logical-slot capture counts separately. A container count is traversal structure, not the number of exported tabs.
 - TRACE `[RepeaterTabs]` lines — per-tab capture decisions (useful when tab metadata is missing or ambiguous).
 
 Repeater Tabs startup captures do **not** appear in the `[LiveTraffic]` summary on **Stop** — that line is for live tool traffic only.
@@ -118,11 +126,11 @@ Repeater trace fields:
 | Path                          | Source selection                     | Delivery                                 |
 | ----------------------------- | ------------------------------------ | ---------------------------------------- |
 | **Proxy History WebSocket**   | Proxy History                        | One-shot bulk on **Start**               |
-| **Proxy live WebSocket poll** | Proxy                                | Short-interval diff poll → traffic queue |
+| **Proxy live WebSocket**      | Proxy                                | Proxy callback → traffic queue            |
 | **Other tools live**          | Repeater, Intruder, etc. (not Proxy) | Live handler → traffic queue             |
 
 
-Proxy live traffic is covered by the poll; the live handler skips duplicate Proxy registrations. Scope-filtered frames are skipped silently.
+Historic Proxy WebSocket rows are exported only when **Proxy History** is selected; selecting **Proxy** alone does not replay old WebSocket History. Live Proxy frames are exported only while **Proxy** is selected and the run is active. The non-Proxy live handler skips duplicate Proxy registrations. Scope-filtered frames are skipped silently.
 
 ## Export Scope
 
@@ -134,11 +142,12 @@ Second card: **Burp Suite's**, **Custom** (up to 100 host or regex rows), or **A
 
 ### Body Content-Encoding decompression (LLM-oriented export)
 
-**User-facing feature** on traffic, sitemap, and findings HTTP shapes. Hover **Fields** tooltips on `body.b64` and `body.text` for control detail.
+**User-facing feature** on traffic, sitemap, and findings HTTP shapes. Hover **Fields** tooltips on `body.b64`, `body.decoded_b64`, `body.content_encoding.*`, and `body.text` for control detail.
 
-- **Captured wire bytes** normally stay in `body.b64`; `body.length` always records the original captured length. Files retain the full body even when database pressure fitting later shortens the search copy.
-- **Agent-readable text** lands in optional `body.text` when insight rules allow (skipped for most `image/*`, `audio/*`, `video/*`, `font/*`, `model/*`; `application/octet-stream` only when `Content-Encoding` is present).
-- **Decompress** when `Content-Encoding` warrants it (stacked values applied innermost-first; **8 MiB** cap per step). Tokens: `gzip`, `x-gzip`, `deflate`, `br`, `zstd`, `compress`, `x-compress`, `identity`.
+- **Captured wire bytes** stay in `body.b64`; `body.length` always records the original captured length. Use this representation for exact replay. Files retain the full body even when database pressure fitting later shortens the search copy.
+- **Deepest decoded bytes** land in `body.decoded_b64` after at least one declared `Content-Encoding` layer is removed. Successful outer-layer work is retained even if a later layer is unsupported, malformed, exceeds the expansion bound, or the result is still binary.
+- **Encoding-chain evidence** records decode-order tokens in `body.content_encoding.applied` and unapplied tokens in `.remaining`; `.complete` is true only when every non-identity declared layer was removed. Up to **8 layers** are attempted, with an **8 MiB expanded-output cap per step**. Supported tokens: `gzip`, `x-gzip`, `deflate`, `br`, `zstd`, `compress`, and `x-compress`; `identity` is ignored.
+- **Agent-readable text** lands in optional `body.text` only when the deepest decoded bytes are classified as textual (skipped for most `image/*`, `audio/*`, `video/*`, `font/*`, and `model/*`; `application/octet-stream` is considered only when `Content-Encoding` is present). Binary data remains available in Base64 even when text is null.
 - **Request-only gzip magic sniff** when no `Content-Encoding` but declared form/multipart and wire starts with `0x1f 0x8b`.
 - **Supplements** `request.parameters` BODY rows from decompressed urlencoded forms when Burp returns none.
 - **Database pressure fitting** can prefix-truncate body/payload and other large fields only when a prepared search document exceeds the current bulk byte budget. The indexed document sets `meta.search_truncated=true` and affected objects set `truncated=true`; body/payload length fields retain the original captured length. Files keep the full original document.
@@ -151,13 +160,13 @@ Indexes are created on **Start** with **fixed, bundled mappings** (not user-edit
 | Index                        | When populated                                                                                           | Notes                                                                                                 |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
 | **INDEX_BASE_NAME-exporter** | On **Start**; stats every 30s (configurable); log events when selected levels match                      | Config snapshots, `stats_snapshot`, forwarded log lines. Requires **Exporter** source + database URL. |
-| **INDEX_BASE_NAME-traffic**  | Live tool traffic; startup snapshots (Proxy History, Repeater Tabs); Proxy WebSocket history + live poll | Only selected traffic tools. Scope applied before queue. `tool` field identifies source.              |
+| **INDEX_BASE_NAME-traffic**  | Live tool traffic; startup snapshots (Proxy History, Repeater Tabs); Proxy WebSocket History + live callbacks | Only selected traffic tools. Scope applied before queue. `tool` field identifies source.              |
 | **INDEX_BASE_NAME-settings** | On **Start**; re-export on change (30s check)                                                            | Project/User sub-options. Requires **Settings** source.                                               |
 | **INDEX_BASE_NAME-sitemap**  | On **Start**; 30s poll for new in-scope rows                                                             | Per-run dedupe by entry fingerprint. Requires **Sitemap** source.                                     |
 | **INDEX_BASE_NAME-findings** | On **Start**; 30s poll for new in-scope issues                                                           | Severity sub-options; `FALSE_POSITIVE` / `NULL` never export. Disabled on Community Edition (see [Community Edition limits](#community-edition-limits)).                    |
 
 
-**Upgrade / schema mismatch:** If indexes were created under an older extension version, delete affected indexes and **Start** again so **Start** recreates them with current mappings (for example two-layer `body.b64` + optional `body.text`).
+**Upgrade / schema mismatch:** If indexes were created under an older extension version, delete affected indexes and **Start** again so **Start** recreates them with current mappings (including `body.b64`, `body.decoded_b64`, `body.content_encoding.*`, and optional `body.text`).
 
 **Source sub-options (Config panel)**
 
@@ -168,19 +177,19 @@ Indexes are created on **Start** with **fixed, bundled mappings** (not user-edit
 
 **Orphaned requests (traffic):** Proxy/Repeater requests with no response within **120s** export as request-only documents (`response.status == 0`, `response.reason_phrase == "Timeout"`).
 
-Schema source for contributors: [opensearch/mappings](https://github.com/AnomalousVectors/burp-exporter/tree/master/src/main/resources/opensearch/mappings).
+Schema source for contributors: [search/mappings](https://github.com/AnomalousVectors/burp-exporter/tree/master/src/main/resources/search/mappings).
 
 ## Destinations
 
 No cluster yet? [OpenSearch wiki — Home](https://github.com/AnomalousVectors/opensearch/wiki) (Docker, password, TLS). **Trust pinned certificate** uses stack `root-ca.pem`: [TLS certificates](https://github.com/AnomalousVectors/opensearch/wiki#tls-certificates).
 
-Available destinations are **Files**, **Database** (OpenSearch, Amazon OpenSearch, or Elasticsearch), or both. One database destination is active at a time. Path, format, disk-limit, auth, and TLS labels provide additional detail on hover.
+Available destinations are **Files**, **Database** (**Amazon OpenSearch**, **Elasticsearch**, or **OpenSearch**, in that UI order), or both. One database destination is active at a time. Path, format, disk-limit, auth, and TLS labels provide additional detail on hover.
 
 **Test Connection** sits under the Database block (visible when a database destination is selected). It probes the current URL and in-memory credentials; Amazon OpenSearch may prompt for Deployment type when the endpoint cannot be auto-detected.
 
 **Files** — On-disk export under a chosen root. **Start** preflights the path. Format choice, append behaviour, and re-import rules: [Formats](#formats).
 
-**Database** — One search destination at a time. Auth modes depend on endpoint type ([Auth type filtering](#auth-type-filtering-by-endpoint)). Secrets stay in session memory only; re-enter after restart. Non-secrets survive **Import Config** / **Export Config**.
+**Database** — One search destination at a time. The **Base URL** is an absolute HTTP or HTTPS root endpoint only (scheme, host, optional port `1-65535`); a trailing `/` is removed. Paths, query strings, fragments, and embedded credentials are rejected — for example `https://opensearch.url:9200` is valid, while `https://host.example/prefix` or `https://user:pass@host.example` is not. Auth modes depend on endpoint type ([Auth type filtering](#auth-type-filtering-by-endpoint)). Secrets stay in session memory only; re-enter after restart. Non-secrets survive **Import Config** / **Export Config**.
 
 ### Monitoring remote database exports
 
@@ -316,6 +325,8 @@ OpenSearch, Amazon OpenSearch, and Elasticsearch each show only the credential f
 
 - Credentials sit under **Auth type**; **TLS mode** stacks below (HTTPS only, after the URL field loses focus).
 - Sensitive fields (password, API key, bearer token, client-key passphrase) include an inline eye toggle and stay session-only.
+- Credential values are opaque: leading/trailing whitespace and punctuation are preserved exactly rather than normalized. Empty required values still mean "not configured."
+- Imported pinned certificates and client certificate/private-key files are limited to **10 MiB per file**, which is comfortably above normal certificate and key sizes while bounding accidental or hostile input. Imported bytes stay in session memory and temporary parse artifacts are removed.
 - Default Amazon auth is **IAM SigV4 — Profile** (dropdown order: Profile, Static, Basic, None).
 
 ### Credential lifetime and mid-run auth failures
@@ -325,7 +336,7 @@ OpenSearch, Amazon OpenSearch, and Elasticsearch each show only the credential f
 - **Bearer tokens** (OpenSearch / Elasticsearch) are the same short-lived paste class. API key, when available, or Basic generally suits longer runs.
 - Burp does **not** implement STS AssumeRole auto-refresh.
 - When a Static session token or Bearer token field is non-empty, the Config UI shows an inline elevated-risk warning; Test Connection / Start emit a non-blocking WARN (export is not aborted).
-- Field tooltips note that expired credentials can cause push failures, retry/outage handling, and — when the live traffic in-memory queue is full — spill files under `{java.io.tmpdir}/burp-exporter/spill` (spill is the general backlog overflow path, not unique to auth expiry).
+- Field tooltips note that expired credentials can cause push failures, retry/outage handling, and — when the live traffic in-memory queue is full — protected per-instance spill files under the managed temporary-storage root (spill is the general backlog overflow path, not unique to auth expiry).
 - API key TTL and certificate expiry are not specially warned. Credentials that outlast the expected run reduce the chance of an authorization pause.
 - Mid-run HTTP 401/403 bulk failures log an authentication-rejected hint. After repeated failures, Database enters **Authorization Recovery** instead of disabling the destination or stopping the run. Database sends and snapshot production pause, queued retry documents remain retained, and automatic probes retry with increasing backoff. Files continue normally when enabled.
 - After authorization returns, the exporter revalidates selected index settings and mappings. If the cluster UUID changed or selected indexes had to be recreated, it replays reproducible Settings, Findings, Sitemap, Proxy History, and historic Proxy WebSocket snapshots to Database only; Files are not duplicated. Live traffic and retained retries then resume.
@@ -399,13 +410,14 @@ Import applies recognized settings and lists skipped items when any of these app
 
 ### Control actions
 
-**Export Config** — Writes current non-secret settings to a JSON file.
+**Export Config** — Writes current non-secret settings to a JSON file on an owned background worker. Existing files require explicit replacement confirmation. The write is transactional: content is prepared in a uniquely named sibling temporary file and then atomically replaces the destination when supported, so an interrupted preparation does not truncate the prior file. Only the newest control action may update the Config status, and extension unload cancels outstanding callbacks.
 
 **Import Config** — Applies non-secret settings from a JSON file and lists skipped unknown keys in the status bar and Log panel.
 
+**Configuration lifetime** — Stop leaves the current Config choices in place so the same loaded extension session can be started again deliberately. Unloading/reloading the extension or restarting Burp returns the UI to defaults; use **Export Config** when you want to recreate non-secret choices later. Secrets and imported certificate/key bytes are never included in that file.
+
 **Start** - Validates index naming and destinations, creates indexes, runs startup snapshots for selected sources, and starts live reporters for the run. If a selected index already exists, Start compares its live shard, replica-allocation, refresh settings, and required mapping fields with the bundled index definition. Extra dynamically discovered mapping fields are allowed. A confirmed incompatible index fails Start without changing or deleting data. The next Start can proceed after the settings are aligned or the index is recreated. If a least-privilege database principal can use the index but receives HTTP 401/403 specifically when reading `_settings`, Log warns and Start continues without the optional settings/mapping compatibility check.
 
-**Stop** — First click starts a **graceful stop**: new correlation intake closes immediately (indicator **Stopping**; status shows queued traffic, spill, and retries), while the current run token remains valid long enough for already accepted destination work to drain. Shutdown aims for about a **20 second** wall-clock budget: finish admitted response callbacks, durably persist unresolved Proxy correlation entries, finish the in-flight traffic bulk, stop periodic reporters, drain accepted traffic, clear remaining queue/spill state, drain retries when the database is enabled (Stop-path cooldown waits capped at **2 seconds**), push final exporter stats, validate selected file artifacts, log file-count and Misc Stats session summaries, close destination connection pools, and return to **Stopped**. Stop does **not** call database `_refresh` or `_count`; database totals remain available in the destination and the UI/Copy surfaces use session counters. Retries still undrained at the deadline become **Permanent Drops** in the Stop summary (not silent loss). Unresolved Proxy correlation entries are different: they remain in the durable correlation spool for a later **Start** instead of becoming incomplete traffic documents. Cancelled pushes log at TRACE and do not add to failure counters.
+**Stop** — First click starts a **graceful stop**: new correlation intake closes immediately (indicator **Stopping**; status shows queued traffic, spill, and retries), while the current run token remains valid long enough for already accepted destination work to drain. Shutdown aims for about a **20 second** wall-clock budget: finish admitted response callbacks, finish the in-flight traffic bulk, stop periodic reporters, drain accepted traffic, clear remaining queue/spill state, drain retries when the database is enabled (Stop-path cooldown waits capped at **2 seconds**), push final exporter stats, validate selected file artifacts, log file-count and Misc Stats session summaries, discard unresolved run-scoped correlation and spill artifacts, close destination connection pools, and return to **Stopped**. Stop does **not** call database `_refresh` or `_count`; database totals remain available in the destination and the UI/Copy surfaces use session counters. Retries still undrained at the deadline become **Permanent Drops** in the Stop summary (not silent loss). Unresolved live-traffic state is not carried into a later Start. Cancelled pushes log at TRACE and do not add to failure counters.
 
 Click **Stop** again while shutdown is still running for a **force stop**: remaining remote work is skipped (retry drain, final stats, file validation, connection close), you get a shorter Log summary, pools reclaim with a ~1 s cap, and status shows **Force-stopped**.
-
