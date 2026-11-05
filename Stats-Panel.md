@@ -36,7 +36,7 @@ File Counts follows local artifact delivery: **Index**, **Written**, **Failures*
 
 **Unrecovered failures after pressure clears:** Keep the current run active while retry recovery catches up. Graceful Stop makes one bounded final drain; work still undrained at the deadline is reported as **Permanent Drops** and discarded rather than silently retained for a later Start. If the outstanding gap remains - especially on **Amazon OpenSearch** under sustained capacity pressure - a separate **Files-only NDJSON** run provides an importable fallback without adding more work to the pressured Database destination. Details: [Config - File-only fallback](Config-Panel#file-only-fallback).
 
-**Run boundary:** Stop preserves that run's final counters and peaks in the panel for review. A subsequent Start resets run-scoped tables, counters, peaks, queues, and correlation metrics before new work is counted. This does not clear the Log panel; Log retention is controlled separately from its own **Clear** action.
+**Run boundary:** Stop preserves that run's final counters and peaks in the panel for review. A subsequent Start resets run-scoped tables, counters, peaks, queues, and request-pairing state before new work is counted. This does not clear the Log panel; Log retention is controlled separately from its own **Clear** action.
 
 ## Misc Stats groups
 
@@ -62,32 +62,6 @@ First Misc Stats section (product label **Overview**; older docs said **Global**
 | **Database Exported Size** | Total bytes successfully exported to the search database this run (shown when Database is enabled). | Default font |
 | **Files Exported Size** | Total bytes successfully written to the files destination this run (shown when Files is enabled). | Default font |
 | **Traffic Spill Status** | Live-traffic overflow valve: **Ready** (empty), **In use** (holds backlog), **Full** (cannot accept more; new live traffic rejected so earliest backlog is kept). Complements Soft Outage across all search destinations. | **Ready** / **In use** default font; **Full** red |
-
-### Proxy Correlation
-
-Shown when live traffic export is relevant. This group describes the deterministic join between live Proxy HTTP callbacks and Burp Proxy History — waiting for exact History metadata, exporting after the bounded History-unavailable fallback, or rejecting unsafe correlation state.
-
-| Row | Meaning |
-| --- | ------- |
-| **Proxy / HTTP Request Callbacks** | Proxy-specific request callbacks / global HTTP requests classified as Proxy (or Burp's null-source Proxy fallback). The two APIs are observational surfaces, not a shared ID namespace. |
-| **HTTP Marked / Responses** | Global HTTP Proxy requests successfully given a private marker / corresponding live Proxy response callbacks observed. For a controlled workload these should converge. |
-| **Unmarked Tracked / Pre-Run** | Responses expected to carry an active marker but missing one / responses that legitimately began before the run's marker intake. Tracked unmarked responses are explicit failures; pre-run responses are excluded from current-run eligibility. |
-| **History Lookups / Matched Rows** | Background History lookup batches / token-bearing rows returned. Lookups are coalesced and normally read only newly appended History rows; this is not a per-request callback scan. |
-| **Pending Memory** | Unresolved fresh documents retained in memory: document count / estimated bytes. The normal retention threshold is 15 seconds, but heap pressure can persist earlier. |
-| **Pending Durable** | UI label for current-run temporary disk-backed overflow (not cross-run persistence): unresolved entries as count / estimated bytes. Heavy document maps are not kept in heap continuously. Discarded at Stop/unload; the next Start begins clean. |
-| **Bound / Eligible** | Documents accepted by the traffic destination queue after exact binding or bounded History-unavailable fallback / documents admitted for current-run correlation. Bound converges to Eligible while the run remains active. |
-| **Durable Spool Total** | UI label for how many current-run entries moved to that temporary overflow store. Overflow accounting only — not recovery across runs. |
-| **Lookup / Cleanup Failures** | History access/application failures / failures removing the generated marker from live or History annotations. |
-| **Spool / Explicit Failures** | Durable-store failures / active documents explicitly rejected because marker or generation invariants failed. |
-
-Healthy controlled-run expectations:
-
-- **HTTP Marked / Responses** equal the live Proxy workload.
-- **Bound / Eligible** converge after the near-real-time History join.
-- **Pending Memory** / **Pending Durable** return to `0 / 0 B`.
-- **Lookup / Cleanup Failures** and **Spool / Explicit Failures** remain `0 / 0`.
-
-**Pending Durable** alone does not mean an incomplete export occurred. Despite the UI name, it is only current-run temporary overflow out of heap. After the correlation window, a complete downstream exchange can proceed with unavailable History-only metadata; Stop discards any unresolved remainder, and the next Start begins clean. See [Reference — Live Proxy History-field correlation](Reference#live-proxy-history-field-correlation) and [Log — Live Proxy correlation lines](Log-Panel#live-proxy-correlation-lines).
 
 ### Database Session
 
@@ -167,11 +141,11 @@ In-app Misc Stats tooltips cite Data Integrity guidance without clickable URLs. 
 | ----- | ----------------- |
 | **Idle** (loaded, export stopped) | No measurable memory growth from this extension; Stats dashboard refresh is quiesced. |
 | **Active export, moderate load** | A few hundred MiB above baseline, dominated by Burp snapshot reads and configured queue depth. |
-| **Active export, heavy load** | Bounded by traffic/retry queue capacity, a maximum 512 prepared snapshot documents, one heavy snapshot engine run at a time, the bulk payload cap, and in-flight bulks - not by total documents observed. |
+| **Active export, heavy load** | Bounded by traffic/retry queue capacity, a fixed 64 MiB / 1,024-permit prepared build-ahead envelope, one heavy snapshot engine run at a time, the bulk payload cap, and in-flight bulks - not by total documents observed. |
 | **After Stop** | Queues drain; connection pools close asynchronously. Committed JVM heap may remain elevated until the next GC cycle (OpenJDK behaviour). |
 | **After unload** | Pools, schedulers, and session credentials are released; state resets for repeat-unload safety. |
 
-**Reachable heap is not committed heap.** OpenJDK does not return committed heap to the OS once allocated. Misc Stats surfaces **Heap Used / Max** and off-heap buffer pools so process RSS (Task Manager, Activity Monitor, or `top`/`htop`/`ps`) can be reconciled without guessing. If Burp's RSS climbs while export is stopped, check Misc Stats first — those rows are quiet by design while idle.
+**Reachable heap is not committed heap.** The JVM can retain committed heap after allocations fall, and may later decommit it; committed heap is not the same as live retained data. Misc Stats surfaces **Heap Used / Max** and off-heap buffer pools so process RSS (Task Manager, Activity Monitor, or `top`/`htop`/`ps`) can be reconciled without guessing. If Burp's RSS climbs while export is stopped, check Misc Stats first — those rows are quiet by design while idle.
 
 Misc Stats OpenSearch subgroups (Session, Traffic, Traffic Spill, Retry) help distinguish retained export work from a memory leak.
 
@@ -193,7 +167,7 @@ Oddities seen on Amazon Hosted, Amazon Serverless, and stressed search destinati
 | ----------- | --------------------- |
 | Quiet throughput charts, then a spike | **Serverless** cold start or first bulk after idle; not necessarily a hung export. |
 | Chart lull while export stays green | **Soft outage** / shared cooldown / flush-slot wait — export is still enabled and pacing. Check [Overview](#overview) Soft Outage, [Database Capacity](#database-capacity), and **Peak Cooldown Wait** / **Peak Flush Slot Wait** under [Database Run Peaks](#database-run-peaks). |
-| "Export stopped itself" but Config still Running | Soft outage or long cooldown — not an AUTH auto-disable. AUTH `401`/`403` disables Database; capacity pressure does not. |
+| "Export stopped itself" but Config still Running | Soft outage or long cooldown — not an AUTH auto-disable. Repeated AUTH `401`/`403` pauses Database for automatic Authorization Recovery; capacity pressure paces it through Soft Outage. |
 | `_cat/indices?v` returns `403` on AOSS | Platform limitation for some cat APIs; use allowed index APIs / Dashboards instead of treating it as Burp auth failure. |
 | Destination `_count` differs from session **Exported** | Stats intentionally reports this run's in-process counters and does not read `_count` at Stop. Destination `_count` can include earlier runs or externally imported data. Use a fresh index base for one-run comparisons; nested mappings inflate Lucene/`_cat` counts, so use `_count` for logical totals. |
 | CloudWatch `write-rejected=0` but Burp soft-outage | Client still saw gateway/timeout/item throttle; write-rejected is not the only capacity signal. |
@@ -217,7 +191,7 @@ Counters in StatsPanel, snapshot completion logs, and exporter `stats_snapshot` 
 | Counter | Meaning |
 | ------- | ------- |
 | **Exported** (OpenSearch) | Documents actually indexed this run (`created + updated` from bulk item `result`; `noop` and failures excluded) |
-| **Written** (file) | Lines actually appended this run |
+| **Written** (file) | Documents committed this run; Bulk NDJSON uses an action/document line pair per document |
 
 **Re-export expectations:**
 
@@ -231,18 +205,7 @@ Counters in StatsPanel, snapshot completion logs, and exporter `stats_snapshot` 
 ## Exporter stats_snapshot in OpenSearch
 When **Exporter** is selected, periodic `stats_snapshot` documents land in `INDEX_BASE_NAME-exporter`. Exporter `stats_snapshot` documents also carry spill depth, snapshot flush executor pressure, live bulk shape, run peaks, and sitemap filter summaries for post-run analysis.
 
-- **stats_snapshot `event.data` layout (nested):** **`jvm`** - heap/non-heap/thread/GC fields. **`export`** - `running`, `batch_size` (shared `BatchSizeController` only; proxy history uses separate chunk sizing), `throughput_docs_per_sec_60`, optional `start_to_first_traffic_ms`, optional `bulk_target_batch_last`, optional `bulk_attempted_docs_last`. **`indexes`** - per key (`traffic`, `exporter`, `settings`, `sitemap`, `findings`) - `{ count, bytes, failures (optional) }`. **`traffic`** - `queue_size`, `queue_bytes_estimate`, `active_drain_batches`, `queue_drops`, `spill` (including abandoned `startup_discarded_count` / `startup_discarded_bytes`), the complete **`proxy_correlation`** object described below, optional `tool_source_fallback_hits`, optional `last_live_bulk_duration_ms` (most recent live-drain bulk only; not proxy-history snapshot wall time), optional **`attribution`** (`opensearch` / `file` with sparse `source` and `tool_type`; `source_failures` / `tool_type_failures` only when traffic failures &gt; 0; `file` omitted when file export off). **`stats`** - non-zero counters only, including sparse `permanent_drop_reason_counts` when permanent drops occur and sparse `repeater_live_metadata_sources`. **`proxy_history_last_run`** - after backlog snapshot (`attempted`, `success`, `duration_ms`, `docs_per_sec`, `final_chunk_target`, optional `chunks`, `avg_chunk_docs`, `avg_chunk_bytes`, optional `build_wall_ms`, `build_cpu_ms`, `flush_ms`, `build_workers`). **`event.summary`** - `stats_snapshot`. Sparse maps omit zero counters; file attribution is omitted when file export is off.
-
-`event.data.traffic.proxy_correlation` is intentionally **not sparse**. Every stats snapshot contains
-the complete numeric contract:
-
-`proxy_request_callbacks`, `http_proxy_requests`, `http_marked_requests`,
-`http_proxy_responses`, `http_unmarked_tracked_responses`,
-`http_unmarked_prerun_responses`, `history_lookup_attempts`,
-`history_lookup_matched_rows`, `eligible_total`, `bound_total`,
-`pending_memory_count`, `pending_memory_bytes`, `pending_durable_count`,
-`pending_durable_bytes`, `durable_spooled_total`, `lookup_failures`,
-`cleanup_failures`, `spool_failures`, and `explicit_failures`.
+- **stats_snapshot `event.data` layout (nested):** **`jvm`** - heap/non-heap/thread/GC fields. **`export`** - `running`, `batch_size` (shared `BatchSizeController` only; proxy history uses separate chunk sizing), `throughput_docs_per_sec_60`, optional `start_to_first_traffic_ms`, optional `bulk_target_batch_last`, optional `bulk_attempted_docs_last`. **`indexes`** - per key (`traffic`, `exporter`, `settings`, `sitemap`, `findings`) - `{ count, bytes, failures (optional) }`. **`traffic`** - `queue_size`, `queue_bytes_estimate`, `active_drain_batches`, `queue_drops`, `spill` (including abandoned `startup_discarded_count` / `startup_discarded_bytes`), optional `tool_source_fallback_hits`, optional `last_live_bulk_duration_ms` (most recent live-drain bulk only; not proxy-history snapshot wall time), optional **`attribution`** (`opensearch` / `file` with sparse `source` and `tool_type`; `source_failures` / `tool_type_failures` only when traffic failures &gt; 0; `file` omitted when file export off). **`stats`** - non-zero counters only, including sparse `permanent_drop_reason_counts` when permanent drops occur and sparse `repeater_live_metadata_sources`. **`proxy_history_last_run`** - after backlog snapshot (`attempted`, `success`, `duration_ms`, `docs_per_sec`, `final_chunk_target`, optional `chunks`, `avg_chunk_docs`, `avg_chunk_bytes`, optional `build_wall_ms`, `build_cpu_ms`, `flush_ms`, `build_workers`). **`event.summary`** - `stats_snapshot`. Sparse maps omit zero counters; file attribution is omitted when file export is off.
 
 ### `stats_snapshot` field paths and example queries
 
@@ -264,13 +227,7 @@ Filter to stats documents with:
 | `event.data.export.batch_size` | Shared batch size |
 | `event.data.export.throughput_docs_per_sec_60` | 60 s throughput |
 | `event.data.traffic.queue_size` | Live traffic queue depth |
-| `event.data.traffic.proxy_correlation.eligible_total` | Live Proxy documents admitted to bounded History enrichment |
-| `event.data.traffic.proxy_correlation.bound_total` | Live Proxy documents handed to the traffic queue after exact binding or bounded History-unavailable fallback |
-| `event.data.traffic.proxy_correlation.pending_memory_count` | Fresh unresolved correlation entries still represented in memory |
-| `event.data.traffic.proxy_correlation.pending_durable_count` | Unresolved current-run entries represented in temporary disk-backed correlation storage |
 | `event.data.traffic.spill.startup_discarded_count` | Abandoned spill documents discarded during safe managed-storage initialization; never replayed |
-| `event.data.traffic.proxy_correlation.history_lookup_attempts` | Coalesced append/all-History lookup batches, not callback count |
-| `event.data.traffic.proxy_correlation.explicit_failures` | Active documents rejected for marker/generation invariant failures |
 | `event.data.traffic.attribution.opensearch.source.proxy_history_snapshot` | Proxy history snapshot attribution |
 | `event.data.traffic.attribution.opensearch.tool_type.REPEATER_TABS` | Repeater Tabs tool attribution |
 | `event.data.stats.docs_with_skipped_body_enumeration_total` | Body enumeration skips |
@@ -305,15 +262,14 @@ Filter to stats documents with:
 
 
 ## Traffic and memory (constraints)
-- **Behaviour:** Traffic documents are built on the HTTP thread but **not** pushed there; they are offered to a bounded queue and a dedicated worker drains and sends via the compatible `_bulk` API (see [Contributor Guide - Traffic export path](Contributor-Guide#traffic-export-path-offload-and-batching)). The traffic path uses **chunked** request body (NDJSON written incrementally from the queue) so we do not hold a full batch list or full `BulkRequest` in memory; only the queue and one doc in flight for serialization. Batching, time-based flush, and a 5MB cap per bulk request keep latency and memory in check.
+- **Behaviour:** All live HTTP documents, including Proxy, are built on the general HTTP callback thread without History lookup or Notes mutation. Database sends run off the callback thread; documents are offered to a bounded queue and a dedicated worker drains and sends via the compatible `_bulk` API (see [Contributor Guide - Traffic export path](Contributor-Guide#traffic-export-path-offload-and-batching)). The traffic path uses **chunked** request body (NDJSON written incrementally from the queue) so we do not hold a full batch list or full `BulkRequest` in memory; only the queue and one doc in flight for serialization. Batching, time-based flush, and a 5MB cap per bulk request keep latency and memory in check.
 - **Managed temp root:** Automatic, non-user-chosen exporter disk writes use one root named `{java.io.tmpdir}/burp-exporter`. Sensitive artifacts live below `instances/<instance-id>/projects/<project-id>/...`, not in shared flat spill directories.
 - **Instance ownership:** Every loaded extension instance holds an operating-system lock on its instance tree. Directories and files must be real, non-symlink, owned by the running principal, and restricted to that owner. Startup cleans only abandoned unlocked instance trees; a live instance's tree is never traversed as abandoned data.
 - **Spill path:** Current-run traffic overflow uses the active instance/project `spill` directory. Stop/unload discards it, and abandoned crash artifacts are discarded during a later safe startup; spill is never replayed into a new export run.
-- **Proxy correlation path:** Current-run unresolved History joins use the active instance/project `proxy-correlation` directory. Disk-backed entries release heavy document maps from heap, but the directory is temporary overflow rather than persistent export storage.
-- **Managed disk cap:** Exporter-managed usage is capped **per Burp project across concurrent extension instances**: **768 MiB** for Traffic Spill and **256 MiB** for Proxy correlation (**1 GiB total per project**). Cross-process quota reservations prevent two Burp instances from each consuming the full project allowance. This cap is separate from the destination volume free-space check described below.
+- **Managed disk cap:** Exporter-managed usage is capped **per Burp project across concurrent extension instances**: **768 MiB** for Traffic Spill. Cross-process quota reservations prevent two Burp instances from each consuming the full project allowance. This cap is separate from the destination volume free-space check described below.
 - **Low-disk rule:** Before any exporter file write, preserve a **1 GiB free-space reserve** on the target volume. When the write would breach that reserve, refuse the write, log an error, and update the UI status instead of continuing to consume disk until the volume is nearly full.
 - **Sink-specific low-disk behavior:** If disk/file sink is the only active sink, low disk stops export and the control status reads `Stopped due to low disk space`. If OpenSearch remains enabled, local disk writes stop while OpenSearch export can continue; status identifies that only local disk writes stopped.
-- **Current write surfaces covered by the guard:** traffic spill, Proxy correlation spool, transactional config export, JSON file creation, and exporter-managed temporary files. The Log panel has no save-to-file action. New file-writing paths use the same guard so low-disk behavior remains consistent.
+- **Current write surfaces covered by the guard:** traffic spill, transactional config export, JSON file creation, and exporter-managed temporary files. The Log panel has no save-to-file action. New file-writing paths use the same guard so low-disk behavior remains consistent.
 
 ### In-process memory guards (catalog)
 
@@ -322,10 +278,9 @@ Canonical list for contributors; users use Misc Stats rows (hover for detail). I
 | Guard | Misc Stats signal |
 | ----- | ----------------- |
 | Bounded traffic queue + chunked NDJSON bulk | Traffic queue size/bytes, queue drops |
-| Asynchronous Proxy History join + durable payload release | Proxy Correlation pending memory/durable rows |
 | Adaptive batch size + 5 MiB payload cap | Current batch size, throughput |
 | Bounded retry queues + retention eviction | Retry queue depth/bytes, drop reasons |
-| Partitioned managed disk cap + 1 GiB free-space reserve | Spill queue docs/MiB and Proxy Correlation durable count/bytes/failures |
+| Per-project spill cap + 1 GiB free-space reserve | Spill queue docs/MiB and spill drop reasons |
 | Parameter-enumeration short-circuit | `docs_with_skipped_body_enumeration` in `stats_snapshot` |
 | Idle dashboard quiesce (export stopped) | Dashboard refresh slows; see [Resource phases](#resource-phases-and-memory) |
 | OpenSearch pool close on Stop/unload | Bulk in-flight returns to zero after Stop |

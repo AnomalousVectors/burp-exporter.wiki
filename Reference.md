@@ -3,7 +3,7 @@ Deep detail that does **not** map 1:1 to a single Config, Log, or Stats control.
 ## On this page
 
 - **Data Integrity** - raw vs derived, OpenSearch write triage, agent HTTP layout, query cookbook; capacity / Failures accounting cross-links
-- **Live Proxy History-field correlation** - downstream evidence, asynchronous History enrichment, run boundaries, and troubleshooting
+- **Live Proxy capture and History IDs** - server-facing evidence, source-specific IDs, read-only Notes, run boundaries, and troubleshooting
 - **Parameter integrity messages** - DEBUG log catalog and wiki anchors (Log + Stats cross-surface)
 - **Export efficiency** - cross-cutting outcomes; implementation in Contributor Guide
 - **Troubleshooting** - symptom routing to Config, Log, Stats, OpenSearch wiki
@@ -45,7 +45,7 @@ This distinction separates derived-field adjustments from raw evidence loss:
 - **Decoded evidence:** `body.decoded_b64` preserves the deepest successful progressive decode, even if the remaining representation is binary or a later encoding layer fails. `body.content_encoding.applied`, `.remaining`, and `.complete` make partial decoding explicit. Up to eight layers are attempted with an 8 MiB expanded-output bound per layer.
 - **Derived text:** `body.text` is searchable and useful for LLM/agent workflows, but it is conditional and derives from the deepest decoded bytes. A missing `body.text` usually means the representation is binary or the media type is not appropriate for text extraction; it does not mean the bytes were thrown away.
 - **Derived parameters:** `request.parameters` is a search helper built from Montoya parameter APIs plus exporter safeguards. It may be capped, supplemented, or intentionally incomplete while raw body bytes remain complete.
-- **Best-effort metadata:** Repeater tab/group fields and timing on non-Proxy live paths depend on Montoya/Swing surfaces. Token-bound live Proxy HTTP attempts exact Proxy History enrichment during the bounded window described below; a complete downstream exchange can still export with null History-only fields when no unique match is available. Null on a documented best-effort field can mean "not safely attributable," not "export failed."
+- **Best-effort metadata:** Repeater tab/group fields and live callback timing depend on the public API/Swing surfaces. Live HTTP History IDs, listener ports, row edited flags and native modification-stage arrays are unavailable by design. Null on these fields does not mean the HTTP pair was lost. See [Live Proxy capture and History IDs](#live-proxy-capture-and-history-ids).
 - **Export Stats:** exporter `stats_snapshot` and `parameter_integrity_detail` documents explain what happened during export; they are not application traffic evidence.
 
 #### Logging
@@ -250,107 +250,63 @@ For a broad check that any helper was ignored, use:
 
 Files integrity and manual destination upload responsibilities: [Config Panel - Formats](Config-Panel#formats) and [Manual Bulk API upload](Config-Panel#manual-bulk-api-upload). Stats counter and `_count` interpretation: [Stats Panel - Export accounting](Stats-Panel#export-accounting-and-diff-validation).
 
-## Live Proxy History-field correlation
+## Live Proxy capture and History IDs
 
-Live Proxy HTTP traffic has several useful moments in Burp:
+### Independent sources and identifiers
 
-1. Proxy request/response callbacks, which expose received and about-to-be-sent representations;
-2. the global HTTP response callback, where the exporter can build the live exchange document; and
-3. the Proxy History row, where Burp exposes History identity, listener, edited status, and timing metadata.
+**Traffic → Proxy** exports live API-observable HTTP exchanges from general HTTP callbacks. Burp can forward traffic without retaining a Proxy History row; live export still proceeds from the callback pair. The exporter does not enumerate History or wait for a History ID.
 
-Those callbacks use different ID namespaces. The exporter therefore does **not** join them by `messageId`, URL, method, timestamp proximity, or FIFO order. At the global HTTP request callback it appends a namespaced UUID marker to Burp annotations. Proxy-specific callbacks carry the same annotations through the Proxy pipeline. The background reconciler first searches token-bearing History rows and can fall back to a uniquely matching final-request/listener/time candidate. It never chooses arbitrarily between multiple candidates.
+**Traffic → Proxy History** is a separate, explicitly selected startup snapshot. It reads each retained row's own ID directly. OpenSearch queries or joins that need Burp UI History numbers should use this source — live Proxy documents do not carry those fields.
 
-### Field contract
+| Identifier | Export use |
+| ---------- | ---------- |
+| General HTTP handler `messageId()` | Live HTTP `burp.message_id`, including Proxy. Used privately to pair that API's request/response callbacks within the active run. |
+| Native Proxy handler `messageId()` | A separate namespace, not used by the live HTTP exporter. |
+| `ProxyHttpRequestResponse.id()` | Explicit Proxy History snapshot: `burp.proxy.history_id` and source-specific `burp.message_id`; this is the Burp UI History number. |
 
-The exported request and response are the furthest downstream representations observed: request-to-be-sent and response-to-be-sent when Burp exposes them. Originals are not emitted as extra documents because they were not necessarily sent or delivered. The `burp.proxy` fields describe what metadata and comparisons were actually observable:
+Live `burp.message_id` is the general HTTP callback ID for that run's request/response pair. Explicit History snapshots place the UI History number in both `burp.proxy.history_id` and source-specific `burp.message_id`. Those ID namespaces are independent: the same numeric value under different APIs does not identify the same exchange, and a live callback ID does not locate a Proxy History UI row. Prefer filtering on the Proxy History source or on `burp.proxy.history_id` when a query depends on UI History numbers.
 
-| Field | Meaning |
-| ----- | ------- |
-| `burp.proxy.history_id` | `ProxyHttpRequestResponse.id()` after a unique History bind; otherwise null |
-| `burp.proxy.listener_port` | Proxy listener port when observed, including before History enrichment |
-| `burp.proxy.history_is_edited` | Burp's edited flag on the bound History row; null when no History row was bound |
-| `burp.proxy.request_change_stages` | `RECEIVED_TO_SENT` when both stages were observed and differ; empty when observed and equal; null when comparison was unavailable |
-| `burp.proxy.response_change_stages` | Ordered `UPSTREAM_TO_RECEIVED` and/or `RECEIVED_TO_SENT` changes; empty when all observed stages were equal; null when comparison was unavailable |
-| `burp.timing.req_sent` | History timing when bound; otherwise unavailable |
-| `burp.timing.end` | History request-sent time plus request-to-response-end duration when bound |
-| `burp.timing.req_sent_to_res_start` | History request-to-response-start duration when bound |
-| `burp.timing.req_sent_to_res_end` | History request-to-response-end duration when bound |
+### Payload and field contract
 
-`burp.message_id` remains the live HTTP handler's source-local ID. It is useful metadata, but it is
-not the Proxy History join key.
+The selected evidence is **one server-facing pair**, not three original/edited/auto-modified copies:
 
-The marker is private transport metadata. The exporter removes only its generated marker from the latest live and History annotation values. User notes remain in Burp and `burp.notes`; the generated marker is independently redacted from any document built before cleanup. Proxy WebSocket live frames follow the same downstream principle and record observable changes in `websocket.change_stages`; History WebSocket snapshots retain Burp's History edit metadata but do not invent unavailable live stages.
+| Export path | Request source | Response source |
+| ----------- | -------------- | --------------- |
+| Live HTTP, including Proxy | General `HttpResponseReceived.initiatingRequest()`: the request sent toward the server after Burp request processing | General `HttpResponseReceived`: the received server response before later Proxy edits/automatic modifications toward the client |
+| Explicit Proxy History | `ProxyHttpRequestResponse.finalRequest()` | `response()`, documented as the received server response; the original-server-response contract, not the client-bound edited variant |
 
-### Asynchronous path and Burp latency
+These are Burp's HTTP API representations, not TCP/TLS packet captures. Protocol serialization and framing can differ from literal packets. "Original response" describes the server-to-Burp side; it does not imply exporting the original, pre-edit request.
 
-The correlation path is deliberately outside Burp's traffic-critical work:
+| Field | Live HTTP, including Proxy | Explicit Proxy History |
+| ----- | -------------------------- | ---------------------- |
+| `burp.reporting_tool` | Callback tool name, with request-side fallback; unknown remains unavailable | `Proxy History` |
+| `burp.message_id` | General HTTP callback ID | History row ID |
+| `burp.proxy.history_id` | `null` / unavailable | Row `id()` |
+| `burp.proxy.listener_port` | `null` / unavailable | Row `listenerPort()` |
+| `burp.proxy.history_is_edited` | `null` / unavailable | Row `edited()`, not an assertion about which side changed |
+| `burp.proxy.request_change_stages`, `response_change_stages` | `null`: no safe native-stage association | `null`: retained API pair does not supply those stage comparisons |
+| `burp.notes`, `burp.highlight` | Read-only response annotations; request fallback only if no response annotations object is exposed | Read-only row annotations |
+| `burp.is_in_scope` | Raw Burp scope flag on the initiating sent request | Burp scope lookup for the final request URL |
+| `burp.timing.req_sent`, `end`, `req_sent_to_res_end` | General callback timestamps and their difference, not precise socket timing | Valid row timing data; unavailable/sentinel data stays unavailable |
+| `burp.timing.req_sent_to_res_start` | `null`: callbacks do not expose first-byte timing | Valid row first-byte duration |
 
-- request/response callbacks perform bounded in-memory marker and admission bookkeeping;
-- callbacks never scan Proxy History, estimate the full document size, write spool files, or wait for OpenSearch/Files;
-- one coalesced background worker reads newly appended History rows in the normal case;
-- defensive all-History scans are limited to fresh misses and the slower disk-backed lane;
-- destination queue handoff occurs after exact enrichment or after the bounded History-unavailable fallback and marker cleanup.
+Field selection can omit optional fields entirely. Unavailable values are not guessed zeros, false flags, or empty stage arrays. Existing shared field names remain usable by History and WebSocket producers; WebSocket capture and source rules are unchanged.
 
-The request and response passing through Burp are not delayed for correlation. Only visibility in the export destination can lag while the matching History row is joined.
+### Notes are strictly read-only
 
-Callback boundaries are fail-open for Burp: an exporter runtime exception is logged without propagating into Burp traffic processing. Correlation never delays or blocks the proxied exchange.
+The exporter never sets, appends, clears, restores, or temporarily uses traffic Notes. This includes automated Notes and Notes written by other extensions, not just human edits. Existing Notes text and whitespace are exported verbatim when selected and exposed by the source.
 
-### Memory, temporary spooling, and restart
+### Delivery, lifecycle, and validation
 
-Fresh completed responses wait for History enrichment within a **15-second correlation window**.
-That duration begins after the response document is admitted; it is not measured from request send.
-Heap pressure can cause earlier temporary spooling. Once spooled, the heavy document map is released
-from the in-memory pending entry and loaded from disk only when binding or handoff needs it.
+General HTTP callbacks build eligible documents and hand them to the ordinary traffic queue. Lightweight run admission is separate from request-only payload tracking, so an initially excluded request can still export if its final sent form becomes eligible. The final pair is checked against source and export scope before queue admission; `burp.is_in_scope` remains Burp's raw flag, not the custom export-scope decision. Callbacks perform no History lookup or intentional wait for forwarding, and no synchronous destination send; document construction still has callback cost. Export runs independently of whether History is disabled, delayed, deleted, or excluded.
 
-Spool files are current-run JSON envelopes below the active extension instance and Burp project:
-`{java.io.tmpdir}/burp-exporter/instances/<instance-id>/projects/<project-id>/proxy-correlation`.
-The root and all managed children must be non-symlink, owned by the running principal, and restricted
-to that owner. Every extension instance holds an operating-system ownership lock; startup removes
-only abandoned unlocked instance trees.
+A request without a response follows the existing approximately 120-second request-only timeout. That document uses the observed request callback view; without a response's initiating request, it cannot establish changes made by handlers that ran later. A late server response can still produce its complete pair in the same run; a timeout is not proof that a response can never arrive. Payload-free run receipts prevent late responses from leaking into a later Start. Normal paired responses are admitted once, including identical concurrent exchanges with distinct general HTTP IDs.
 
-The exporter-managed **1 GiB per-project** storage ceiling is partitioned across concurrent instances:
+Stop closes new request admission and drains accepted destination work within its existing budget. Pending run-local state is discarded at Stop/unload, not replayed on a later Start. Final run-token admission prevents delayed document preparation from refilling a stopped/newer run's queue.
 
-- **768 MiB** for ordinary live-traffic spill;
-- **256 MiB** for unresolved Proxy correlation.
+Live-traffic disk overflow uses Traffic Spill: **768 MiB per Burp project across instances**, with a separate **1 GiB free-space reserve**. Protected storage and abandoned-instance filesystem cleanup never rewrite traffic Notes.
 
-The free-space guard separately preserves **1 GiB** of free disk on the volume. Cross-process quota
-files serialize reservations. A rejected spool write remains pending within the active run and
-retries with backoff; `Spool / Explicit Failures` and Log identify the condition.
-
-### Stop, restart, and delivery ownership
-
-The first Stop click closes new correlation intake, then waits within the shared shutdown budget
-for response callbacks admitted before Stop. The active export run token remains valid while
-already accepted destination work drains. Stop then discards unresolved memory and spool state.
-
-The next Start always opens a clean correlation generation after discarding stale in-memory and
-on-disk state. Interrupted or crashed-run files are never replayed. Generation fencing prevents old
-or blocked workers from offering into or mutating a later run. Successful handoff retires the spool
-file; unload releases the instance lock and removes its disposable tree on a best-effort basis.
-
-### Accuracy and troubleshooting rules
-
-- **Preserve downstream traffic evidence:** after the correlation window, an otherwise complete
-  final exchange is exported even when History-only identity/timing/edit metadata is unavailable.
-- **Never guess a History row:** a unique token or fallback candidate enriches the document; zero or
-  multiple candidates leave History-only fields unavailable rather than selecting arbitrarily.
-- **Listener validation:** a token row from another Proxy listener is rejected.
-- **Generation fencing:** responses from an inactive generation cannot enter the next run.
-- **No cross-run replay:** Stop, unload, and startup cleanup discard unresolved spill/correlation
-  state instead of exporting it during a later run.
-- **No token disclosure:** normal Log lines identify generation, callback `messageId`, counts, and
-  failure reason without printing the private marker or spool filename.
-
-Operational surfaces:
-
-- [Log Panel — Live Proxy correlation lines](Log-Panel#live-proxy-correlation-lines)
-- [Stats Panel — Proxy Correlation](Stats-Panel#proxy-correlation)
-- `event.data.traffic.proxy_correlation` in exporter `stats_snapshot` documents
-
-For a healthy controlled run, **HTTP Marked / Responses** should balance, **Bound / Eligible**
-should converge, pending counts should return to zero, and lookup/cleanup/spool/explicit failures
-should remain zero. A non-zero durable count means current-run work temporarily moved out of heap;
-it is not persistent storage and does not survive the run boundary.
+Reconcile source Counts, queue/spill/retry state, and final Stop summaries in [Stats](Stats-Panel) and [Log](Log-Panel). A successful connection test or queue admission is not proof of successful indexing. Spot-check the exported sent request and original server response. For explicit History snapshots only, compare the exported History ID with the UI row. An unavailable live History ID is the intentional source contract, not a failed lookup.
 
 ## Parameter integrity messages
 
@@ -471,14 +427,12 @@ These entries are usually informational.
 User-visible outcomes from export-efficiency work. Log signals: [Log Panel](Log-Panel). Metrics: [Stats Panel](Stats-Panel). `stats_snapshot` queries: [Stats Panel - Exporter stats_snapshot](Stats-Panel#exporter-stats_snapshot-in-opensearch).
 
 - Queue-backed traffic export with bounded memory and explicit backpressure
-- Live Proxy correlation performs only bounded admission on Burp callbacks; History lookup,
-  document sizing, temporary spooling, and destination handoff run asynchronously
+- Live HTTP uses general callbacks and the traffic queue without History scanning or Notes mutation; destination delivery runs asynchronously
 - Prepare-once documents reused for OpenSearch, file, Traffic Spill, and retry paths
 - If the live byte budget shrinks while a bulk waits for pacing, derived search copies are re-fitted and re-split before HTTP; original prepared documents and Files output stay unchanged.
 - Soft Outage paces the destination; **Traffic Spill** absorbs live-traffic overflow until **Full** (then reject new live traffic — preserve earliest; not drop-oldest). Snapshot indexes do not disk-spill.
-- Exporter-managed storage is owner-restricted, instance-locked, and capped **per Burp project** at
-  **1 GiB** across concurrent instances: **768 MiB** for Traffic Spill and **256 MiB** for live Proxy correlation
-- Run-scoped spill/correlation artifacts are disposable: Stop/unload clears current-run state and startup discards abandoned crash artifacts instead of replaying them
+- Exporter-managed Traffic Spill is owner-restricted, instance-locked, and capped **per Burp project** at **768 MiB** across concurrent instances, with a separate **1 GiB** volume free-space reserve
+- Run-scoped spill artifacts are disposable: Stop/unload clears current-run state and startup discards abandoned crash artifacts instead of replaying them
 - Search-destination diagnostics redact known credentials and echoed secret values, cap response-body previews at 4 KiB, cap assembled response diagnostics at 8 KiB, and summarize exceptions without unbounded stack traces
 - Adaptive batch sizing under cluster stress; shared soft outage + cooldown (5s → 15s → 30s → 60s) and shared AIMD bulk byte budget across OpenSearch / Amazon OpenSearch / Elasticsearch; bounded retry queues and outage mode
 - Parallel snapshot export with shared chunk tuning, per-lane prepared-byte/throughput history for the next startup slice allowance, and periodic deduplication
@@ -494,8 +448,7 @@ Implementation detail (orchestration, traffic offload/batching, batch controller
 | Start fails on existing index settings | When Log names a confirmed mismatch, the index uses shard, replica-allocation, or refresh settings that do not match the selected deployment. Start does not mutate or delete it; correct the settings or delete/recreate the index. HTTP 401/403 on the optional `_settings` inspection now warns and continues unverified for least-privilege principals. [Config - Control actions](Config-Panel#control-actions) |
 | Authorization disappears during a run | Database enters Authorization Recovery instead of stopping. Queued retries remain retained; automatic probes use increasing backoff. After access returns, selected index settings/mappings are revalidated and reproducible snapshots are replayed to Database only when the cluster changed or indexes were recreated. [Config - Credential lifetime](Config-Panel#credential-lifetime-and-mid-run-auth-failures); [Log - Export retries](Log-Panel#export-retries-and-outage) |
 | Backlog done but database not caught up | [Log — Run health](Log-Panel#run-health); [Stats — Failures vs Recovered](Stats-Panel#file-counts-and-database-counts) |
-| Live Proxy documents absent or delayed | Check Stats **HTTP Marked / Responses**, **Bound / Eligible**, pending memory/durable counts, and all correlation failure rows. Exact History enrichment is attempted for 15 seconds; a complete downstream exchange can then export with History-only metadata unavailable. [Live Proxy correlation](#live-proxy-history-field-correlation) |
-| Live Proxy durable count keeps growing | Check Log `[ProxyCorrelation]` warnings/errors, Proxy History availability, listener mismatches, the 256 MiB per-project correlation-spool share, and free disk. The count is current-run temporary storage and will not replay after Stop. [Stats — Proxy Correlation](Stats-Panel#proxy-correlation) |
+| Live Proxy documents absent or delayed | Check run readiness, selected Proxy source, scope, Traffic Counts, pending orphans, queue/spill and destination failures/retries. Live export has no History-identity prerequisite. [Live Proxy capture](#live-proxy-capture-and-history-ids) |
 | No `[SnapshotExport]` after **Start** | [Log — Run checklist](Log-Panel#run-checklist-startup-and-snapshot-lines) |
 | Amazon throughput gap / chart lull | [Log — Amazon signals](Log-Panel#amazon-opensearch-signals); [Stats — Database Capacity](Stats-Panel#database-capacity); [Stats FAQ](Stats-Panel#amazon-opensearch-search-destination-faq) |
 | Soft outage / shared cooldown / "export stopped?" | [Stats FAQ](Stats-Panel#amazon-opensearch-search-destination-faq); capacity pressure uses pacing, while repeated AUTH pauses for automatic recovery without disabling Database |

@@ -42,35 +42,19 @@ On **Burp Suite Community Edition**, Config disables sources and traffic tools t
 - Snapshot backlog lines in the Log panel report `seen`, `exported`, and skip counts per source — handy when export scope is narrow.
 - Findings, Sitemap, Proxy History, and historic Proxy WebSocket work share one ordered startup coordinator. Each source starts with a 50-item slice, targets about 15 seconds per completed slice, and adapts within 1-250 items from its own prepared-byte and throughput history. A completed slice that severely overruns the target can shrink the next allowance immediately; the current slice is never interrupted. Each source then yields to the next lane. Only one heavy snapshot engine run executes at a time, which bounds prepared-document memory while allowing every source to make progress.
 
-### Live Proxy HTTP correlation
+### Live Proxy HTTP capture
 
-When **Traffic → Proxy** is selected, each live Proxy HTTP exchange is captured only during the current export run. The exporter first tries to bind it to the exact Burp Proxy History row so the document can carry History identity, edit-state, listener, and timing values. **Proxy History** remains a separate, explicitly selected one-shot startup snapshot.
+**Traffic → Proxy** captures live exchanges during the current run, independently of retained History. **Proxy History** remains a separate startup snapshot; enabling live Proxy does not replay the backlog.
 
-Documents can appear in the export destination slightly after Burp receives the response while that History join completes. That export-side delay does **not** delay traffic passing through Burp: request/response callbacks do only bounded in-memory admission; History lookup, document sizing, temporary spooling, and destination handoff run on exporter workers.
+The exported pair is the **sent request after Burp request processing** plus the **original server response**, before later client-bound response edits or automatic modifications. Live capture uses general HTTP response/initiating-request callbacks. Explicit History snapshots use `finalRequest()` and the documented received server response.
 
-The join uses a private annotation marker. After binding, the exporter removes that marker from Burp notes and from the exported document; existing user notes are preserved. If no unique History row is available after the **15-second correlation window**, an otherwise complete downstream request/response exchange is still exported, while History-only fields remain unavailable. This prioritizes the traffic evidence without guessing metadata.
+Live `burp.message_id` is the general HTTP callback ID, **not** the UI Proxy History number. Live `burp.proxy.history_id`, listener port, History edited flag, modification-stage arrays, and first-byte timing are unavailable. Callback timestamps provide observed live timing. Explicit **Proxy History** exports retain their real row IDs and available row metadata.
 
-Proxy enrichment and observable-stage fields (History identity/timing values remain null when no exact bind is available):
+**Notes are strictly read-only.** Exported Notes retain the source text verbatim, including any marker-like text already present. Live capture does not depend on whether Burp records the exchange in History.
 
-- `burp.proxy.history_id`
-- `burp.proxy.listener_port`
-- `burp.proxy.history_is_edited`
-- `burp.proxy.request_change_stages`
-- `burp.proxy.response_change_stages`
-- `burp.timing.req_sent`
-- `burp.timing.end`
-- `burp.timing.req_sent_to_res_start`
-- `burp.timing.req_sent_to_res_end`
+Documents use the ordinary traffic queue, Traffic Spill (**768 MiB per-project cap across instances**, plus a separate **1 GiB free-space reserve**), and destination retry paths.
 
-The exported request and response are the furthest downstream representations the live Proxy callbacks expose: the request about to be sent and the response about to be returned to the client. The exporter does not emit unsent originals as additional documents. When all comparison points are observable, `burp.proxy.request_change_stages` and `burp.proxy.response_change_stages` report byte changes at `RECEIVED_TO_SENT` and, for responses, `UPSTREAM_TO_RECEIVED`. An empty list means the observed stages were equal; `null` means the comparison was unavailable. Proxy WebSocket live frames follow the same downstream rule and expose their own `websocket.change_stages`. History-only snapshots do not expose all live callback stages, so their stage fields can be null.
-
-Fresh entries normally bind against newly appended History rows in near real time. Temporary spooling can move a pending document out of heap while the current run is still resolving it. The spool is an overflow mechanism, not persistent export state: **Stop**, extension unload, and the next **Start** discard unresolved prior-run artifacts. Nothing is replayed across export runs.
-
-Temporary entries live in a protected, owner-restricted instance tree below `{java.io.tmpdir}/burp-exporter/instances/<instance-id>/projects/<project-id>/proxy-correlation`. Each loaded extension instance holds an operating-system ownership lock. Startup removes abandoned unlocked instance trees but never traverses a tree whose owner lock is still held. Symlink, ownership, and private-permission checks fail closed before sensitive writes.
-
-The exporter-managed ceiling is **per Burp project**, including concurrent extension instances: **768 MiB** for ordinary traffic spill plus **256 MiB** for Proxy correlation (**1 GiB total per project**). Cross-process quota files serialize reservations. The separate free-space guard still preserves **1 GiB** free on the volume.
-
-Related panels: [Log Panel — Live Proxy correlation lines](Log-Panel#live-proxy-correlation-lines), [Stats Panel — Proxy Correlation](Stats-Panel#proxy-correlation), and [Reference — Live Proxy History-field correlation](Reference#live-proxy-history-field-correlation).
+See [Reference — source and field contract](Reference#live-proxy-capture-and-history-ids), [Stats — Traffic Spill](Stats-Panel#traffic-spill), and [Log — Live Proxy capture](Log-Panel#live-proxy-capture).
 
 ### Repeater Tabs (best-effort startup snapshot)
 
@@ -329,6 +313,8 @@ OpenSearch, Amazon OpenSearch, and Elasticsearch each show only the credential f
 - Imported pinned certificates and client certificate/private-key files are limited to **10 MiB per file**, which is comfortably above normal certificate and key sizes while bounding accidental or hostile input. Imported bytes stay in session memory and temporary parse artifacts are removed.
 - Default Amazon auth is **IAM SigV4 — Profile** (dropdown order: Profile, Static, Basic, None).
 
+The database clients own their transports, connection pools, destination authentication, and TLS/mTLS settings; they do not inherit Burp's upstream proxy or TLS configuration. AWS Profile authentication can also contact AWS credential services or use profile-defined credential sources. Static SigV4 signing itself does not transmit the exported payload to a credential service.
+
 ### Credential lifetime and mid-run auth failures
 
 - **IAM SigV4 — Profile** re-resolves credentials on every signed request. Temporary credentials renew when the AWS profile is SSO, assume-role, or `credential_process` and the SDK refresh succeeds. AWS shared-config / SSO / role chains can refresh without pasting a new session token.
@@ -351,8 +337,8 @@ OpenSearch, Amazon OpenSearch, and Elasticsearch share the same destination-scop
 
 | Mode                         | Behaviour                                                                |
 | ---------------------------- | ------------------------------------------------------------------------ |
-| **Verify**                   | JVM/system trust store                                                   |
-| **Trust pinned certificate** | Imported server certificate                                              |
+| **Verify**                   | JVM/system trust store plus hostname verification                                                   |
+| **Trust pinned certificate** | Imported server certificate plus hostname verification                                              |
 | **Trust all certificates**   | Disables server-certificate and hostname verification (lab testing only) |
 
 
@@ -375,6 +361,8 @@ Hand-edited JSON may contain unrecognized keys. Import **warns and continues** f
 
 
 #### Import hard failures (aborted)
+
+Import is bounded to **10 MiB** of valid UTF-8, **64** JSON nesting levels, **65,536 characters** per JSON string, and **100 custom-scope entries**. A limit violation rejects the complete import without applying partial state; the UI uses the same custom-scope count limit.
 
 Import stops and the Config status shows an error when any of these apply:
 
@@ -418,6 +406,8 @@ Import applies recognized settings and lists skipped items when any of these app
 
 **Start** - Validates index naming and destinations, creates indexes, runs startup snapshots for selected sources, and starts live reporters for the run. If a selected index already exists, Start compares its live shard, replica-allocation, refresh settings, and required mapping fields with the bundled index definition. Extra dynamically discovered mapping fields are allowed. A confirmed incompatible index fails Start without changing or deleting data. The next Start can proceed after the settings are aligned or the index is recreated. If a least-privilege database principal can use the index but receives HTTP 401/403 specifically when reading `_settings`, Log warns and Start continues without the optional settings/mapping compatibility check.
 
-**Stop** — First click starts a **graceful stop**: new correlation intake closes immediately (indicator **Stopping**; status shows queued traffic, spill, and retries), while the current run token remains valid long enough for already accepted destination work to drain. Shutdown aims for about a **20 second** wall-clock budget: finish admitted response callbacks, finish the in-flight traffic bulk, stop periodic reporters, drain accepted traffic, clear remaining queue/spill state, drain retries when the database is enabled (Stop-path cooldown waits capped at **2 seconds**), push final exporter stats, validate selected file artifacts, log file-count and Misc Stats session summaries, discard unresolved run-scoped correlation and spill artifacts, close destination connection pools, and return to **Stopped**. Stop does **not** call database `_refresh` or `_count`; database totals remain available in the destination and the UI/Copy surfaces use session counters. Retries still undrained at the deadline become **Permanent Drops** in the Stop summary (not silent loss). Unresolved live-traffic state is not carried into a later Start. Cancelled pushes log at TRACE and do not add to failure counters.
+**Stop** — First click starts a **graceful stop**: new live request intake closes immediately (indicator **Stopping**; status shows queued traffic, spill, and retries), while the current run token remains valid long enough for already accepted destination work to drain. Shutdown aims for about a **20 second** wall-clock budget: finish the in-flight traffic bulk, stop periodic reporters, drain accepted traffic, clear remaining queue/spill state, drain retries when the database is enabled (Stop-path cooldown waits capped at **2 seconds**), push final exporter stats, validate selected file artifacts, log file-count and Misc Stats session summaries, discard pending run-scoped request and spill state, close destination connection pools, and return to **Stopped**. Stop does **not** call database `_refresh` or `_count`; database totals remain available in the destination and the UI/Copy surfaces use session counters. Retries still undrained at the deadline become **Permanent Drops** in the Stop summary (not silent loss). Unresolved live-traffic state is not carried into a later Start. Cancelled pushes log at TRACE and do not add to failure counters.
+
+Extension unload first requests cooperative cancellation of an active Stop owner and makes a bounded ownership handoff. Closed-panel callbacks cannot update the removed UI. A timeout warning means cleanup could not finish within that ownership budget; it is not a promise of immediate termination for a blocked API call.
 
 Click **Stop** again while shutdown is still running for a **force stop**: remaining remote work is skipped (retry drain, final stats, file validation, connection close), you get a shorter Log summary, pools reclaim with a ~1 s cap, and status shows **Force-stopped**.

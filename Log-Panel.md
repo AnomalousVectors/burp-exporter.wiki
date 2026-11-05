@@ -8,7 +8,7 @@ The Burp **Extensions → Output** console stays quiet for routine export work; 
 
 Scrollable log with **level** filter (includes **TRACE**), **search**, and toolbar controls for **Copy**, **Pause autoscroll**, and **Clear**. The context menu can copy the selection, current line, or all retained entries. There is no log-save command; use **Copy all** when you need to preserve the panel contents. Pause autoscroll and incremental rendering keep the tab responsive under load.
 
-The visible model retains at most **5,000 entries**. Delivery is time-sliced onto Swing's event thread so sustained logging does not monopolize the UI. **Clear** fences already queued UI delivery so pre-clear lines cannot reappear; it does not erase independently exported log events from the Exporter index. The Log panel and Exporter index are separate destinations with separate purposes.
+The visible model retains at most **5,000 entries**. Replay and live listener delivery preserve committed order under concurrent producers; re-entrant listener logs join that stream. Delivery is time-sliced onto Swing's event thread so sustained logging does not monopolize the UI. **Clear** fences already queued UI delivery so pre-clear lines cannot reappear; it does not erase independently exported log events from the Exporter index. The Log panel and Exporter index are separate destinations with separate purposes.
 
 ## Where logs go
 
@@ -20,9 +20,11 @@ The visible model retains at most **5,000 entries**. Delivery is time-sliced ont
 
 ## What to expect
 
-- No routine per-request or skip-reason logging (efficiency). Live Proxy correlation emits one DEBUG first-marker diagnostic per run and rate-limited failure summaries.
+- No routine per-request or skip-reason logging (efficiency). Live HTTP export uses the shared traffic delivery summaries.
 - Indexing failures at **ERROR**.
 - Search-destination HTTP diagnostics appear at **DEBUG** for connection tests, index setup, and transport troubleshooting. Authorization and other known credential material is redacted. Response bodies are diagnostic previews (up to **4 KiB**), and the complete assembled response diagnostic is capped at **8 KiB**; complete arbitrary response bodies and Java stack traces are not emitted by these paths.
+- The final **Test Connection result** is one log entry on one line. Config's multiline status and the separate readable request/response diagnostic blocks remain multiline.
+- Empty abandoned temporary-directory/zero-byte cleanup is DEBUG housekeeping. INFO reports discarded artifact contents; actual cleanup failures remain WARN. Empty-tree cleanup alone does not mean traffic evidence was lost.
 - During large snapshots, [EdtMonitor](https://github.com/AnomalousVectors/burp-exporter/blob/master/src/main/java/ai/anomalousvectors/tools/burp/utils/concurrent/EdtMonitor.java) may log EDT stack traces here if the tick budget is missed (panel-only; not indexed to OpenSearch).
 - After `[Export] Stopped.` or force-stop, run-scoped Log-panel output stays silent until the next **Start**; late transport completions cannot resume the finished run's accounting.
 - **Stop** and a later **Start** preserve the visible session log. Use **Clear** when you intentionally want an empty panel. Extension unload/reload or Burp restart creates a fresh extension session and does not restore the previous panel contents.
@@ -44,8 +46,7 @@ Log and [Stats Panel](Stats-Panel) together show whether a run is caught up:
 
 A Files run logs whether each selected output was created or opened for append, including its baseline size. The normalized export directory is locked for the run so another exporter process cannot write there concurrently. Transient append failures can be retried only after a partial append is rolled back; File Counts / Copy expose Retry Attempts.
 
-Graceful **Stop** reports these phases: closing live correlation intake, waiting for admitted
-responses, draining accepted traffic, clearing remaining queued traffic and run-scoped spill/correlation
+Graceful **Stop** reports these phases: closing new live request intake, draining accepted traffic, clearing remaining queued traffic and run-scoped spill/request
 state, draining retries when applicable, pushing final exporter stats, validating file
 artifacts, and closing destination connections. Final Files validation checks file identity and
 expected `baseline + appended` size. Deletion, replacement, truncation, or unexpected growth logs
@@ -76,28 +77,13 @@ Findings startup summaries also reconcile **seen vs exported** issue counts, inc
 - When export **stops**, a sparse `[LiveTraffic] Traffic: attribution summary` line may list live traffic by Burp tool source, with OpenSearch and file sinks reported separately (for example `openSearch={Scanner=256}; file={Scanner=256}`).
 - **Repeater Tabs startup** is a one-time snapshot, not live Repeater stream traffic — it does not appear in `[LiveTraffic]` on Stop (Scanner and other live tools do).
 
-## Live Proxy correlation lines
+## Live Proxy capture
 
-Live Proxy HTTP export uses an asynchronous annotation-token join to the exact Proxy History row. The private token and temporary spool filename are intentionally omitted from logs. Use generation, callback `messageId`, and counters to correlate events without exposing marker material.
+Live Proxy uses general HTTP callbacks. Notes stay read-only; there is no History lookup.
 
-| Level / line | Meaning |
-| ------------ | ------- |
-| **INFO** `[ProxyCorrelation] Run opened:` | A fresh correlation generation opened after Start bootstrap. Pending state begins at zero; abandoned prior-run artifacts are discarded rather than recovered. |
-| **DEBUG** `First live Proxy HTTP request marked:` | First successfully marked request for the generation. This is one diagnostic per run, not per-request logging. |
-| **WARN** `Multiple Proxy History rows matched one marker` | Exact uniqueness failed. The exporter does not pick an arbitrary row; after the bounded correlation window it can export the complete downstream exchange with History-only fields unavailable. |
-| **WARN** `Stop timed out waiting for HTTP response callbacks` | Stop's bounded response wait expired. The line includes generation, in-flight count, and wait duration; unresolved work is discarded during run cleanup and is not replayed later. |
-| **ERROR** `Live Proxy correlation rejected: reason=...` | Active traffic could not be admitted safely (`inactive_generation`, `missing_marker`, `unexpected_marker`, `duplicate_marker`, or `marker_attach_failed`). Includes generation, callback `messageId`, cumulative explicit failures, and suppressed repeats. |
-| **ERROR** spool lines | Serialization, write, load, initialization, cleanup, or quota handling failed. Repeats are rate-limited; the line reports the failure category and cumulative/suppressed counts without token-bearing paths. |
-| **INFO** `[ProxyCorrelation] Run summary (intake closing):` | Final current-run counters: Proxy/HTTP callbacks, marked/responses, unmarked tracked/pre-run responses, History lookups/matches, bound/eligible totals, memory/durable pending, spool totals/failures, and explicit failures. |
+Use Traffic's Proxy Counts, shared queue/spill/retry state, delivery failures and Stop summaries to assess export. Live documents omit History IDs; explicit **Proxy History** snapshots retain the real row ID.
 
-Normal healthy interpretation:
-
-- `HTTP Marked / Responses` converges for the controlled Proxy workload.
-- `Bound / Eligible` converges after near-real-time History rows arrive.
-- Memory and durable pending return to zero after successful handoff.
-- Lookup, cleanup, spool, and explicit failure counters remain zero.
-
-A non-zero **Pending Durable** count (the Stats UI label for temporary current-run overflow) means correlation moved document state out of heap for this run only. It reaches zero through exact binding, bounded History-unavailable fallback, or Stop cleanup — not recovery after Stop/restart. See [Reference — Live Proxy History-field correlation](Reference#live-proxy-history-field-correlation) and [Stats — Proxy Correlation](Stats-Panel#proxy-correlation).
+See [Reference — source contract](Reference#live-proxy-capture-and-history-ids).
 
 ## Pressure and overflow lines
 
