@@ -45,7 +45,7 @@ This distinction separates derived-field adjustments from raw evidence loss:
 - **Decoded evidence:** `body.decoded_b64` preserves the deepest successful progressive decode, even if the remaining representation is binary or a later encoding layer fails. `body.content_encoding.applied`, `.remaining`, and `.complete` make partial decoding explicit. Up to eight layers are attempted with an 8 MiB expanded-output bound per layer.
 - **Derived text:** `body.text` is searchable and useful for LLM/agent workflows, but it is conditional and derives from the deepest decoded bytes. A missing `body.text` usually means the representation is binary or the media type is not appropriate for text extraction; it does not mean the bytes were thrown away.
 - **Derived parameters:** `request.parameters` is a search helper built from Montoya parameter APIs plus exporter safeguards. It may be capped, supplemented, or intentionally incomplete while raw body bytes remain complete.
-- **Best-effort metadata:** Repeater tab/group fields and live callback timing depend on the public API/Swing surfaces. Live HTTP History IDs, listener ports, row edited flags and native modification-stage arrays are unavailable by design. Null on these fields does not mean the HTTP pair was lost. See [Live Proxy capture and History IDs](#live-proxy-capture-and-history-ids).
+- **Best-effort metadata:** Repeater tab/group fields and live callback timing depend on the public API/Swing surfaces. Native live Proxy callbacks supply their listener port, but callback observations do not supply History IDs, row edited flags or modification-stage arrays. Separate History-backed streaming observations retain their own row metadata without enriching or joining callback records. See [Live Proxy capture and History IDs](#live-proxy-capture-and-history-ids).
 - **Export Stats:** exporter `stats_snapshot` and `parameter_integrity_detail` documents explain what happened during export; they are not application traffic evidence.
 
 #### Logging
@@ -235,6 +235,7 @@ For a broad check that any helper was ignored, use:
 ##### Document identity (`meta` and Bulk action `_id`)
 
 - **`meta` in `_source`:** Every exported document includes `meta.schema_version`, `meta.extension_version`, and `meta.indexed_at`. Search-only fitting additionally sets `meta.search_truncated=true` when large fields are shortened for a database request.
+- **Streaming observations:** `meta.capture.id` groups separately retained revisions of one exact History row within a run. Each revision still receives its own prepared-operation `_id`; it does not update the earlier revision. This capture ID does not identify an independently observed HTTP callback record.
 - **Bulk action `_id`:** Each newly prepared export operation receives a client-generated UUID. The identifier is action metadata, not `_source`, and remains stable across retries, spill, search fitting, and the matching Files NDJSON pair.
 - **Bulk NDJSON files:** Each document is two lines: `{"index":{"_id":"..."}}` followed by the JSON body. `_index` is omitted so the user selects the destination through `/{index}/_bulk`.
 
@@ -247,6 +248,7 @@ For a broad check that any helper was ignored, use:
 | **Repeater Tabs `captureKey` / fingerprint** | Single export run | Suppresses duplicate startup tab captures when hooks or Swing walks observe the same tab again. |
 | **Findings / Sitemap periodic seen keys** | Single export run | Thirty-second polls skip rows already exported this session; finding keys include issue detail so distinct issues are not collapsed. |
 | **Proxy WebSocket live callbacks** | Single export run | Exports final frames observed while the Proxy source and export run are active. |
+| **History-backed stream fingerprint** | One exact retained row within one live Proxy run | Skips unchanged observations. Changed snapshots share a capture ID and have increasing revisions, but remain separate prepared operations. |
 
 Files integrity and manual destination upload responsibilities: [Config Panel - Formats](Config-Panel#formats) and [Manual Bulk API upload](Config-Panel#manual-bulk-api-upload). Stats counter and `_count` interpretation: [Stats Panel - Export accounting](Stats-Panel#export-accounting-and-diff-validation).
 
@@ -254,17 +256,17 @@ Files integrity and manual destination upload responsibilities: [Config Panel - 
 
 ### Independent sources and identifiers
 
-**Traffic → Proxy** exports live API-observable HTTP exchanges from general HTTP callbacks. Burp can forward traffic without retaining a Proxy History row; live export still proceeds from the callback pair. The exporter does not enumerate History or wait for a History ID.
+**Traffic → Proxy** exports live API-observable HTTP exchanges from native Proxy callbacks. Other live HTTP tools use general HTTP callbacks. Burp can forward traffic without retaining a Proxy History row; ordinary live export still proceeds from the callback pair without waiting for a History ID. A separate background observer reads new retained streaming rows because Burp may omit their response callbacks. It does not replay the pre-Start History backlog.
 
-**Traffic → Proxy History** is a separate, explicitly selected startup snapshot. It reads each retained row's own ID directly. OpenSearch queries or joins that need Burp UI History numbers should use this source — live Proxy documents do not carry those fields.
+**Traffic → Proxy History** is a separate, explicitly selected startup snapshot. It reads each retained row's own ID directly. UI History numbers are available on this source and on History-backed stream observations, not on ordinary live callback documents.
 
 | Identifier | Export use |
 | ---------- | ---------- |
-| General HTTP handler `messageId()` | Live HTTP `burp.message_id`, including Proxy. Used privately to pair that API's request/response callbacks within the active run. |
-| Native Proxy handler `messageId()` | A separate namespace, not used by the live HTTP exporter. |
-| `ProxyHttpRequestResponse.id()` | Explicit Proxy History snapshot: `burp.proxy.history_id` and source-specific `burp.message_id`; this is the Burp UI History number. |
+| General HTTP handler `messageId()` | Other live HTTP tools' `burp.message_id`, with `meta.capture.source=live_http_callback`. Used privately to pair that API's request/response callbacks within the active run. |
+| Native Proxy handler `messageId()` | Live Proxy `burp.message_id`, with `meta.capture.source=live_proxy_callback`. Used privately to pair native Proxy callbacks; it is separate from general HTTP and History IDs. |
+| `ProxyHttpRequestResponse.id()` | Explicit Proxy History snapshots and History-backed live stream observations: `burp.proxy.history_id` and source-specific `burp.message_id`; this is the Burp UI History number. |
 
-Live `burp.message_id` is the general HTTP callback ID for that run's request/response pair. Explicit History snapshots place the UI History number in both `burp.proxy.history_id` and source-specific `burp.message_id`. Those ID namespaces are independent: the same numeric value under different APIs does not identify the same exchange, and a live callback ID does not locate a Proxy History UI row. Prefer filtering on the Proxy History source or on `burp.proxy.history_id` when a query depends on UI History numbers.
+Callback `burp.message_id` comes from the native Proxy or general HTTP API identified by `meta.capture.source`. History-backed sources place the UI History number in both `burp.proxy.history_id` and source-specific `burp.message_id`. Those ID namespaces are independent: the same numeric value under different APIs does not identify the same exchange, and a live callback ID does not locate a Proxy History UI row. Use `meta.capture.source` to distinguish the three live sources below, and `burp.reporting_tool=Proxy History` for the explicit startup snapshot.
 
 ### Payload and field contract
 
@@ -272,25 +274,83 @@ The selected evidence is **one server-facing pair**, not three original/edited/a
 
 | Export path | Request source | Response source |
 | ----------- | -------------- | --------------- |
-| Live HTTP, including Proxy | General `HttpResponseReceived.initiatingRequest()`: the request sent toward the server after Burp request processing | General `HttpResponseReceived`: the received server response before later Proxy edits/automatic modifications toward the client |
+| Live Proxy | Native `InterceptedResponse.initiatingRequest()`: the request sent toward the server after Burp request processing | Native `InterceptedResponse` in `handleResponseReceived`: the received server response before later client-bound edits/automatic modifications |
+| Other live HTTP tools | General `HttpResponseReceived.initiatingRequest()`: the request sent toward the server | General `HttpResponseReceived`: the received server response |
 | Explicit Proxy History | `ProxyHttpRequestResponse.finalRequest()` | `response()`, documented as the received server response; the original-server-response contract, not the client-bound edited variant |
+| History-backed live stream observation | The exact retained row's `finalRequest()` | A fresh `originalResponse()` view of that same row; available bytes may still be partial |
 
 These are Burp's HTTP API representations, not TCP/TLS packet captures. Protocol serialization and framing can differ from literal packets. "Original response" describes the server-to-Burp side; it does not imply exporting the original, pre-edit request.
 
 | Field | Live HTTP, including Proxy | Explicit Proxy History |
 | ----- | -------------------------- | ---------------------- |
 | `burp.reporting_tool` | Callback tool name, with request-side fallback; unknown remains unavailable | `Proxy History` |
-| `burp.message_id` | General HTTP callback ID | History row ID |
+| `burp.message_id` | Native Proxy callback ID for Proxy; general HTTP callback ID for other tools | History row ID |
 | `burp.proxy.history_id` | `null` / unavailable | Row `id()` |
-| `burp.proxy.listener_port` | `null` / unavailable | Row `listenerPort()` |
+| `burp.proxy.listener_port` | Native Proxy request callback's `listenerInterface()` port for Proxy; unavailable for other live HTTP tools | Row `listenerPort()` |
 | `burp.proxy.history_is_edited` | `null` / unavailable | Row `edited()`, not an assertion about which side changed |
-| `burp.proxy.request_change_stages`, `response_change_stages` | `null`: no safe native-stage association | `null`: retained API pair does not supply those stage comparisons |
+| `burp.proxy.request_change_stages`, `response_change_stages` | `null`: the selected callback pair does not supply those stage comparisons | `null`: retained API pair does not supply those stage comparisons |
 | `burp.notes`, `burp.highlight` | Read-only response annotations; request fallback only if no response annotations object is exposed | Read-only row annotations |
 | `burp.is_in_scope` | Raw Burp scope flag on the initiating sent request | Burp scope lookup for the final request URL |
-| `burp.timing.req_sent`, `end`, `req_sent_to_res_end` | General callback timestamps and their difference, not precise socket timing | Valid row timing data; unavailable/sentinel data stays unavailable |
+| `burp.timing.req_sent`, `end`, `req_sent_to_res_end` | Source callback timestamps and their difference, not precise socket timing | Valid row timing data; unavailable/sentinel data stays unavailable |
 | `burp.timing.req_sent_to_res_start` | `null`: callbacks do not expose first-byte timing | Valid row first-byte duration |
 
 Field selection can omit optional fields entirely. Unavailable values are not guessed zeros, false flags, or empty stage arrays. Existing shared field names remain usable by History and WebSocket producers; WebSocket capture and source rules are unchanged.
+
+History-backed live stream observations use the History column's row metadata, except `burp.reporting_tool` is **Proxy** and `burp.is_in_scope` is read from the final request. They retain their own History ID and listener port. No matching ID or port is copied into the independent callback observation.
+
+### Streaming observations and coverage
+
+For streaming live Proxy traffic, the exporter reads fresh History views on one background worker and preserves changing response snapshots. Each snapshot goes through the ordinary traffic queue to the selected Files and/or Database destinations. Existing snapshots remain available; they are not patches to a previously exported callback document.
+
+| Field | Meaning |
+| ----- | ------- |
+| `meta.capture.source` | `live_proxy_callback` for native live Proxy; `live_http_callback` for other live HTTP tools; `proxy_history_stream` for independent History-backed stream observations. Explicit Proxy History snapshots do not use these labels. |
+| `meta.capture.id` | UUID for one exact History row observed in the current run; shared by its stream snapshots only. |
+| `meta.capture.revision` | Increasing snapshot number after queue admission. Destination retries preserve that snapshot's prepared-operation ID. |
+| `meta.capture.observed_at` | Snapshot preparation time, not connection completion. |
+| `meta.capture.window_ends_at` | Five-minute observation deadline measured from request receipt. |
+| `meta.capture.response_state` | `observed_completion_unknown`, or `incomplete_declared_length` / `inconsistent_declared_length` when an unencoded, unframed response disagrees with its declared length. Length agreement is not completion proof. |
+| `meta.capture.observation_state` | `observing`, or `stopped` if a bounded final Stop observation was available. Neither state proves the response is complete. |
+
+Capture fields are required when supplied by their producer; optional field selection does not strip them. Callback documents supply only the source label. To choose the latest available stream snapshot, filter `meta.capture.source=proxy_history_stream`, group by `meta.capture.id`, and select the largest `meta.capture.revision`. Do not sum snapshot body lengths or treat every revision as another request. A callback request-only or complete record can overlap these snapshots; there is no proven callback-to-History join or automatic cross-source deduplication.
+
+Each revision is a full observation, not an append-only delta or a replacement of the previous revision. Its capture ID and revision number identify that observation series; its prepared-operation ID separately preserves delivery identity across retry/spill/Files and Database. The seven Traffic capture fields appear as required, non-toggleable metadata in **Index Fields**, with source tooltips explaining where values come from. Existing explicit Proxy History snapshots keep their own source contract and do not acquire a streaming capture label merely because their response is SSE.
+
+The observer does not fabricate a response when History has none. It waits for a retained original response before emitting a recovered sent-request/response pair. A held request can change before forwarding; its provisional contents are not exported as a recovered sent request.
+
+Observation ends after **five minutes from request receipt**, or earlier on Stop/unload or row removal. Silence, stable bytes, `[DONE]`-style application events, matching Content-Length, and Burp's zero/epoch streaming timings do not establish transport completion. There is no guaranteed terminal snapshot at cutoff. An older `observing` snapshot whose deadline has passed remains the latest retained observation, not evidence that monitoring continues. Traffic itself is not cancelled at the deadline.
+
+Resource limits also bound coverage: at most **256 pending/classified candidates**, with age-based polling and additional pacing for expensive reads. Competing streams, large bodies, and API cost can delay a read past its deadline even below the candidate cap. Capacity warnings and the [Stats counters](Stats-Panel#streaming-recovery) should be considered alongside destination failures; zero indexing failures alone does not establish that every stream was observed.
+
+Recovery depends on Burp retaining accessible response bytes and supports SSE headers plus the custom streaming selections described in [Config](Config-Panel#streaming-live-proxy-responses). Pre-Start/imported History is excluded, and unfinished monitoring is not resumed in a later run. If a longer response is needed, an explicit Proxy History export after the exchange can capture what Burp then retains.
+
+Header recognition uses the original response's declared `text/event-stream` media type, not Burp's inferred History MIME. A non-SSE response can be selected through supported custom project streaming rules read once at Start. At most 1,024 enabled rules are supported; invalid/unsupported custom settings fall back to SSE-header recognition rather than guessing a match. This fallback remains available even when Burp's automatic SSE-treatment option is off, so a complete ordinary callback record and an independent SSE observation may both exist. Recovery is limited to live Proxy HTTP; it does not imply streaming support for every Burp tool or every protocol.
+
+New Traffic indexes include typed capture mappings. An older existing index may fail Start's required-mapping compatibility check. Preserve existing data and arrange an appropriate mapping/index migration; Start does not silently rewrite or delete it.
+
+#### Polling and resource behavior
+
+Two background responsibilities share one worker: **discovering new retained exchanges** and **refreshing known streaming responses**. Discovery checks row metadata with a five-second target while recent live Proxy requests keep discovery active. It does not export the old History backlog, but Burp's public History API still enumerates that list. Large projects can therefore make metadata-only discovery costly. Pre-Start baseline storage is capped at 250,000 History IDs; reaching that limit during initialization disables recovery with a warning while ordinary callback capture continues.
+
+Known candidates use this request-age schedule:
+
+| Age since request receipt | Target response-read interval |
+| ------------------------- | ----------------------------- |
+| Under 30 seconds | 5 seconds |
+| 30 seconds to under 2 minutes | 10 seconds |
+| 2 minutes to under 3 minutes | 20 seconds |
+| 3 minutes to under 5 minutes | 30 seconds |
+| 5 minutes or later | No further observation of that exchange |
+
+These are target minimum intervals. The worker also measures each completed Burp/read/document-preparation pass and schedules the next pass no earlier than ten times that duration from the previous pass's start. A 200 ms pass makes the next pass eligible no earlier than about two seconds after its start; a one-second pass makes it eligible no earlier than about ten seconds. The response's age interval, competing candidates, and scheduler delays can extend the wait. An individual Burp API call can outlast the scheduling budget.
+
+Unchanged observations do not produce another normal snapshot, but detecting a change still requires acquiring and fingerprinting the current content. A quiet stream occupies a candidate slot until its deadline, removal, or Stop. Time spent intercepting a request or waiting for response headers counts toward the same five-minute window.
+
+Each changed snapshot contains the **full currently selected request/response representation**, not just newly arrived bytes. For example, 100 KiB, 200 KiB, and 300 KiB body snapshots retain three observations, not one 300 KiB document. Growing streams can therefore use substantially more storage and destination bandwidth than their latest body alone. Files retain each prepared snapshot; the search-only pressure fitter can shorten the database copy and marks that separately. A partial observation and a search-truncated copy are different conditions.
+
+The 256-candidate cap bounds tracking, not total response bytes or the size of one public API response copy. A large body can be expensive to acquire, hash, and serialize even when only one exchange is tracked. Narrow export scope where practical and review observation counters alongside destination delivery results.
+
+Observation pacing is separate from database backoff. OpenSearch cooldowns and retries protect delivery after queue admission; streaming pacing controls when evidence is read from Burp. Successful delivery cannot supply bytes that were never observed, and queue admission is not a delivery acknowledgement. See [Database Capacity](Stats-Panel#database-capacity).
 
 ### Notes are strictly read-only
 
@@ -298,15 +358,15 @@ The exporter never sets, appends, clears, restores, or temporarily uses traffic 
 
 ### Delivery, lifecycle, and validation
 
-General HTTP callbacks build eligible documents and hand them to the ordinary traffic queue. Lightweight run admission is separate from request-only payload tracking, so an initially excluded request can still export if its final sent form becomes eligible. The final pair is checked against source and export scope before queue admission; `burp.is_in_scope` remains Burp's raw flag, not the custom export-scope decision. Callbacks perform no History lookup or intentional wait for forwarding, and no synchronous destination send; document construction still has callback cost. Export runs independently of whether History is disabled, delayed, deleted, or excluded.
+Native Proxy and general HTTP callbacks build eligible documents and hand them to the ordinary traffic queue. Lightweight run admission is separate from request-only payload tracking, so an initially excluded request can still export if its final sent form becomes eligible. The final pair is checked against source and export scope before queue admission; `burp.is_in_scope` remains Burp's raw flag, not the custom export-scope decision. Callbacks perform no History lookup or intentional wait for forwarding, and no synchronous destination send; document construction still has callback cost. Export runs independently of whether History is disabled, delayed, deleted, or excluded.
 
-A request without a response follows the existing approximately 120-second request-only timeout. That document uses the observed request callback view; without a response's initiating request, it cannot establish changes made by handlers that ran later. A late server response can still produce its complete pair in the same run; a timeout is not proof that a response can never arrive. Payload-free run receipts prevent late responses from leaking into a later Start. Normal paired responses are admitted once, including identical concurrent exchanges with distinct general HTTP IDs.
+A request without a response follows the existing approximately 120-second request-only timeout. That document uses the observed request callback view; without a response's initiating request, it cannot establish changes made by handlers that ran later. A late server response can still produce its complete pair in the same run; a timeout is not proof that a response can never arrive. Payload-free run receipts prevent late responses from leaking into a later Start. Normal paired responses are admitted once, including identical concurrent exchanges with distinct IDs within their source's callback namespace.
 
 Stop closes new request admission and drains accepted destination work within its existing budget. Pending run-local state is discarded at Stop/unload, not replayed on a later Start. Final run-token admission prevents delayed document preparation from refilling a stopped/newer run's queue.
 
 Live-traffic disk overflow uses Traffic Spill: **768 MiB per Burp project across instances**, with a separate **1 GiB free-space reserve**. Protected storage and abandoned-instance filesystem cleanup never rewrite traffic Notes.
 
-Reconcile source Counts, queue/spill/retry state, and final Stop summaries in [Stats](Stats-Panel) and [Log](Log-Panel). A successful connection test or queue admission is not proof of successful indexing. Spot-check the exported sent request and original server response. For explicit History snapshots only, compare the exported History ID with the UI row. An unavailable live History ID is the intentional source contract, not a failed lookup.
+Reconcile source Counts, queue/spill/retry state, streaming coverage, and final Stop summaries in [Stats](Stats-Panel) and [Log](Log-Panel). A successful connection test or queue admission is not proof of successful indexing. Spot-check the exported sent request and original server response. Explicit History snapshots and History-backed stream observations can be checked against their UI row IDs. An unavailable callback History ID is the intentional source contract, not a failed lookup.
 
 ## Parameter integrity messages
 
@@ -427,7 +487,7 @@ These entries are usually informational.
 User-visible outcomes from export-efficiency work. Log signals: [Log Panel](Log-Panel). Metrics: [Stats Panel](Stats-Panel). `stats_snapshot` queries: [Stats Panel - Exporter stats_snapshot](Stats-Panel#exporter-stats_snapshot-in-opensearch).
 
 - Queue-backed traffic export with bounded memory and explicit backpressure
-- Live HTTP uses general callbacks and the traffic queue without History scanning or Notes mutation; destination delivery runs asynchronously
+- Ordinary live HTTP uses general callbacks and the traffic queue without callback-side History scanning or Notes mutation; streaming recovery uses a separate bounded, cost-paced History observer and destination delivery remains asynchronous
 - Prepare-once documents reused for OpenSearch, file, Traffic Spill, and retry paths
 - If the live byte budget shrinks while a bulk waits for pacing, derived search copies are re-fitted and re-split before HTTP; original prepared documents and Files output stay unchanged.
 - Soft Outage paces the destination; **Traffic Spill** absorbs live-traffic overflow until **Full** (then reject new live traffic — preserve earliest; not drop-oldest). Snapshot indexes do not disk-spill.

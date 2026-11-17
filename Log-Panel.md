@@ -20,7 +20,7 @@ The visible model retains at most **5,000 entries**. Replay and live listener de
 
 ## What to expect
 
-- No routine per-request or skip-reason logging (efficiency). Live HTTP export uses the shared traffic delivery summaries.
+- Ordinary live HTTP export uses shared traffic delivery summaries rather than routine per-request or skip-reason lines. Streaming recovery has the small DEBUG observations described below; snapshot DEBUG volume can grow with workload.
 - Indexing failures at **ERROR**.
 - Search-destination HTTP diagnostics appear at **DEBUG** for connection tests, index setup, and transport troubleshooting. Authorization and other known credential material is redacted. Response bodies are diagnostic previews (up to **4 KiB**), and the complete assembled response diagnostic is capped at **8 KiB**; complete arbitrary response bodies and Java stack traces are not emitted by these paths.
 - The final **Test Connection result** is one log entry on one line. Config's multiline status and the separate readable request/response diagnostic blocks remain multiline.
@@ -79,9 +79,24 @@ Findings startup summaries also reconcile **seen vs exported** issue counts, inc
 
 ## Live Proxy capture
 
-Live Proxy uses general HTTP callbacks. Notes stay read-only; there is no History lookup.
+Ordinary live Proxy uses general HTTP callbacks with no callback-side History lookup. Streaming recovery separately reads new retained History rows on a cost-paced background worker. Notes stay strictly read-only in both paths.
 
-Use Traffic's Proxy Counts, shared queue/spill/retry state, delivery failures and Stop summaries to assess export. Live documents omit History IDs; explicit **Proxy History** snapshots retain the real row ID.
+Use Traffic's Proxy Counts, shared queue/spill/retry state, delivery failures and Stop summaries to assess export. Callback observations omit History IDs; explicit **Proxy History** snapshots and independent History-backed stream observations retain their own real row IDs.
+
+`[StreamingRecovery]` lines report observation coverage separately from destination delivery:
+
+- **WARN** identifies tracking capacity, unreadable/unsupported streaming URL rules, unavailable stored responses, initialization/read failures, or a final observation that could not finish within Stop's budget. Existing captured snapshots remain retained; an initialization failure leaves ordinary live HTTP capture running without recovery.
+- A **Stop summary** reports `tracking`, `snapshots`, `cutoff`, `capacity_checks`, `removed`, and `failures`. Snapshot counts mean queue admission, not successful indexing or distinct requests. Capacity checks can count the same rejected row repeatedly.
+- **DEBUG candidate** lines report History ID, response presence and inferred MIME for the first 32 candidate checks per observer run. This diagnostic bound applies to candidate lines, not all streaming logs.
+- **DEBUG snapshot** lines report History ID, revision and queue-admission result on each changed-snapshot admission attempt, including rejected attempts and a possible final Stop attempt. These are not globally rate-limited. An ordinary unchanged poll returns without a snapshot line. No streaming diagnostic includes a body/chunk dump.
+
+Routine worker capacity/read warnings share a 30-second throttle, rather than logging once per exchange or poll. Streaming-setting warnings are emitted when settings are read at Start; a final Stop-budget warning is separate. A shared throttle can suppress another warning reason in the same interval, so use Stats counters and the Stop summary rather than counting WARN lines as failures. Capacity checks are cumulative: after a capacity rejection, a later capacity warning can still refer to that run's earlier pressure rather than proving the tracker is currently full.
+
+For a quieter visible Log panel, use the INFO/WARN/ERROR level filters. Filtering the panel does not disable streaming capture or prevent DEBUG messages from being generated. If **Exporter → DEBUG** export is selected, eligible snapshot debug lines can also add exporter documents; leaving that selection off avoids that destination copy, not the underlying event production. The panel's 5,000-entry retention limit bounds visible history, not total emitted/exported log volume. High-volume streaming can therefore produce significant DEBUG activity even though normal polling and body chunks are not logged individually.
+
+Changed snapshots may create several Traffic documents for one stream. Streaming diagnostic log entries and exported response snapshots are separate things; neither count should be read as a count of unique browser requests.
+
+Five-minute cutoff is an observation limit, not a declaration of response completion. Review [Stats — Streaming Recovery](Stats-Panel#streaming-recovery) and [Reference — coverage](Reference#streaming-observations-and-coverage) when assessing whether response evidence is complete.
 
 See [Reference — source contract](Reference#live-proxy-capture-and-history-ids).
 

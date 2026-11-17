@@ -62,6 +62,24 @@ First Misc Stats section (product label **Overview**; older docs said **Global**
 | **Database Exported Size** | Total bytes successfully exported to the search database this run (shown when Database is enabled). | Default font |
 | **Files Exported Size** | Total bytes successfully written to the files destination this run (shown when Files is enabled). | Default font |
 | **Traffic Spill Status** | Live-traffic overflow valve: **Ready** (empty), **In use** (holds backlog), **Full** (cannot accept more; new live traffic rejected so earliest backlog is kept). Complements Soft Outage across all search destinations. | **Ready** / **In use** default font; **Full** red |
+| **Streaming Recovery** | Independent History-backed observation status for streaming live Proxy export; see the counters below. | Default font |
+
+### Streaming Recovery
+
+This Overview row describes the background observer, not the connection or destination's completion state. **Stopped** preserves the last observer summary for review; it does not mean every response was complete.
+
+The same status is included in Stats **Copy** output under Overview. `Not running` is the initial observer status; a stopped summary describes the finished observer and is not itself a new workload. The row is distinct from database throughput, capacity cooldowns, queue/spill delivery, and retry status.
+
+| Counter | Meaning |
+| ------- | ------- |
+| `tracking=N/256` | Last active candidate count, including requests awaiting response/classification. After Stop this is a historical count, not retained active work. |
+| `snapshots` | Immutable observations admitted to the traffic queue. Check File/Database Counts for actual destination success. |
+| `cutoff` | Tracked candidates retired at their five-minute deadline, not confirmed completed responses. A candidate may expire before a usable response is read. |
+| `capacity_checks` | Rejected candidate observations while tracking is full. Repeated checks of one row can increment this more than once; it is not a unique lost-request count. |
+| `removed` | Tracked rows no longer returned by History. |
+| `failures` | Observer initialization/read/preparation errors, separate from file/database write failures. |
+
+Streaming snapshots appear under **Traffic → Proxy**, including when **Proxy History** is unchecked. Several revisions can represent one stream, and an independent live callback record may overlap them. Written/Exported totals therefore count document operations, not unique exchanges. Use `meta.capture.id` and the largest `meta.capture.revision` for the latest available stream observation. Zero write failures does not guarantee complete streaming coverage when retention, resource limits, Stop, or the five-minute cutoff prevented later observations. See [Reference](Reference#streaming-observations-and-coverage).
 
 ### Database Session
 
@@ -262,7 +280,7 @@ Filter to stats documents with:
 
 
 ## Traffic and memory (constraints)
-- **Behaviour:** All live HTTP documents, including Proxy, are built on the general HTTP callback thread without History lookup or Notes mutation. Database sends run off the callback thread; documents are offered to a bounded queue and a dedicated worker drains and sends via the compatible `_bulk` API (see [Contributor Guide - Traffic export path](Contributor-Guide#traffic-export-path-offload-and-batching)). The traffic path uses **chunked** request body (NDJSON written incrementally from the queue) so we do not hold a full batch list or full `BulkRequest` in memory; only the queue and one doc in flight for serialization. Batching, time-based flush, and a 5MB cap per bulk request keep latency and memory in check.
+- **Behaviour:** Ordinary live HTTP documents, including Proxy, are built on the general HTTP callback thread without History lookup or Notes mutation. Independent streaming observations are built on a single cost-paced background History worker. Both use the bounded traffic queue; database sends run off the callback thread (see [Contributor Guide - Traffic export path](Contributor-Guide#traffic-export-path-offload-and-batching)). The traffic path uses **chunked** request body (NDJSON written incrementally from the queue) so it does not assemble a full batch list or full `BulkRequest` in memory. Batching, time-based flush, and a 5MB cap per bulk request bound delivery work separately from stream observation limits.
 - **Managed temp root:** Automatic, non-user-chosen exporter disk writes use one root named `{java.io.tmpdir}/burp-exporter`. Sensitive artifacts live below `instances/<instance-id>/projects/<project-id>/...`, not in shared flat spill directories.
 - **Instance ownership:** Every loaded extension instance holds an operating-system lock on its instance tree. Directories and files must be real, non-symlink, owned by the running principal, and restricted to that owner. Startup cleans only abandoned unlocked instance trees; a live instance's tree is never traversed as abandoned data.
 - **Spill path:** Current-run traffic overflow uses the active instance/project `spill` directory. Stop/unload discards it, and abandoned crash artifacts are discarded during a later safe startup; spill is never replayed into a new export run.
@@ -278,6 +296,7 @@ Canonical list for contributors; users use Misc Stats rows (hover for detail). I
 | Guard | Misc Stats signal |
 | ----- | ----------------- |
 | Bounded traffic queue + chunked NDJSON bulk | Traffic queue size/bytes, queue drops |
+| Single cost-paced streaming observer, 256 candidates and five-minute deadlines | Streaming Recovery; longer waits and missed observations are possible under load |
 | Adaptive batch size + 5 MiB payload cap | Current batch size, throughput |
 | Bounded retry queues + retention eviction | Retry queue depth/bytes, drop reasons |
 | Per-project spill cap + 1 GiB free-space reserve | Spill queue docs/MiB and spill drop reasons |

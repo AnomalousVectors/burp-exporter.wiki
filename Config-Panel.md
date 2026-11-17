@@ -46,15 +46,39 @@ On **Burp Suite Community Edition**, Config disables sources and traffic tools t
 
 **Traffic → Proxy** captures live exchanges during the current run, independently of retained History. **Proxy History** remains a separate startup snapshot; enabling live Proxy does not replay the backlog.
 
-The exported pair is the **sent request after Burp request processing** plus the **original server response**, before later client-bound response edits or automatic modifications. Live capture uses general HTTP response/initiating-request callbacks. Explicit History snapshots use `finalRequest()` and the documented received server response.
+The exported pair is the **sent request after Burp request processing** plus the **original server response**, before later client-bound response edits or automatic modifications. Live Proxy capture uses native Proxy callbacks; other live HTTP tools use general HTTP callbacks. Explicit History snapshots use `finalRequest()` and the documented received server response.
 
-Live `burp.message_id` is the general HTTP callback ID, **not** the UI Proxy History number. Live `burp.proxy.history_id`, listener port, History edited flag, modification-stage arrays, and first-byte timing are unavailable. Callback timestamps provide observed live timing. Explicit **Proxy History** exports retain their real row IDs and available row metadata.
+For ordinary live Proxy observations, `burp.message_id` is the native Proxy callback ID, **not** the UI Proxy History number. Other live HTTP tools use their general HTTP callback IDs. Live Proxy reads `burp.proxy.listener_port` directly from its native callback. On callback documents, `burp.proxy.history_id`, the History edited flag, modification-stage arrays, and first-byte timing remain unavailable. Callback timestamps provide observed live timing. Explicit **Proxy History** exports retain their real row IDs and available row metadata. The separate streaming observations below also retain their own History row metadata; they do not add it to a callback document.
 
 **Notes are strictly read-only.** Exported Notes retain the source text verbatim, including any marker-like text already present. Live capture does not depend on whether Burp records the exchange in History.
 
 Documents use the ordinary traffic queue, Traffic Spill (**768 MiB per-project cap across instances**, plus a separate **1 GiB free-space reserve**), and destination retry paths.
 
 See [Reference — source and field contract](Reference#live-proxy-capture-and-history-ids), [Stats — Traffic Spill](Stats-Panel#traffic-spill), and [Log — Live Proxy capture](Log-Panel#live-proxy-capture).
+
+### Streaming live Proxy responses
+
+Burp can deliver a streaming response to the browser without supplying the ordinary HTTP response callback. With **Traffic → Proxy** selected, a background observer therefore checks newly retained Proxy History rows for streaming responses. This is part of live Proxy capture, not an export of the existing History backlog. **Proxy History** can remain unchecked.
+
+The observer exports the row's **final sent request and original server response** as currently available. Changed content produces separately numbered snapshots; earlier snapshots are not overwritten. Use `meta.capture.source` to filter the three live sources: `live_proxy_callback` for native Proxy capture, `live_http_callback` for other live HTTP tools, and `proxy_history_stream` for History-backed streaming observations. A Proxy callback record, including a request-only timeout, can describe the same exchange as a streaming snapshot; these sources remain independent rather than being joined by a guessed match.
+
+- **Observation window:** up to five minutes from request receipt, or until Stop/unload. Polling gradually slows from a five-second target to 10, 20, then 30 seconds. Quiet periods and heartbeats do not extend the deadline.
+- **Resource limits:** one background worker tracks at most 256 candidates and slows further when Burp reads are expensive. Busy projects can have gaps in streaming coverage; review [Streaming Recovery](Stats-Panel#streaming-recovery) and capacity warnings.
+- **Response completeness:** a quiet or unchanged body does not prove completion. Snapshots can contain only a prefix. The observation deadline stops export monitoring, not the connection or delivery to the browser. Bytes arriving afterward are not captured by this observer.
+- **Burp retention:** streaming responses must remain accessible in History. If Burp does not retain a response, recovery cannot supply it. The independent live request path still applies; recovery does not invent a response or export a provisional held request as a sent request.
+- **Streaming selection:** the observer recognizes `text/event-stream` from the original response header and reads the current Burp project streaming URL rules once at Start. Normal URL prefixes and advanced protocol/host/port/file regular expressions are supported. IP-range/CIDR rules are not supported. Unreadable or unsupported custom settings produce a warning and leave SSE-header recognition available. After changing custom rules, Stop and Start to refresh the selection.
+
+The exporter does not change Burp's streaming settings, Notes, or traffic routing. The worker adds background API/serialization work but does not intentionally hold forwarding callbacks for History lookup. Use [Streaming Recovery](Stats-Panel#streaming-recovery) to distinguish observation progress from destination delivery.
+
+#### How streaming polling slows down
+
+Discovery and response refreshes share one worker, with slower polling as requests age and additional pacing for expensive reads. This controls observation work, separately from database cooldowns and delivery retries. See [Reference — polling and resource behavior](Reference#polling-and-resource-behavior) for the full schedule, discovery costs, and deadline handling.
+
+#### Snapshot size and capture scope
+
+Snapshots contain the **full currently selected request/response content**, not just new bytes, so growing streams can consume extra storage and bandwidth. The candidate cap does not bound body size. See [Reference — streaming observations](Reference#streaming-observations-and-coverage) for snapshot selection, byte costs, and capture limits.
+
+This recovery path applies to **streaming live Proxy HTTP responses** only. It does not add streaming recovery to Repeater, Intruder, Scanner, or the other live HTTP tools. Existing WebSocket capture is a separate message-oriented path, not this History-body polling mechanism. Streaming recovery does not interpret application events, reconstruct media playback, or establish completion from an application-specific terminal message.
 
 ### Repeater Tabs (best-effort startup snapshot)
 
