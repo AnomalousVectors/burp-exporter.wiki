@@ -109,7 +109,7 @@ Source completion is reported through `[SnapshotExport]` and `[StartupExport]` l
 
 ## Traffic export path (offload and batching)
 
-Native Proxy handlers and general HTTP handlers for other tools build an in-scope traffic document and offer it to a bounded queue rather than making a database call on Burp's HTTP thread. A dedicated worker drains that queue through chunked NDJSON bulk requests, with time and byte limits keeping latency and memory bounded.
+Native Proxy handlers and general HTTP handlers for other tools build an in-scope traffic document and offer it to a bounded queue rather than making a database call on Burp's HTTP thread. A dedicated worker drains that queue into time- and byte-bounded NDJSON batches for the standard Bulk API, not the Streaming Bulk API. Each request body is materialized before signing and sending; this is batch chunking, not HTTP chunked transfer. Source-document construction still runs during callback capture and has a cost, especially for large bodies.
 
 Live HTTP uses its source's response-received callback and initiating sent request, not a History lookup. Native Proxy captures its listener directly; general HTTP IDs are never used to infer a native association. Run-scoped request admission prevents pre-Start/old-run or duplicate responses entering a later run. Notes remain read-only, with no marker cleanup or export redaction. Final run-token queue admission is serialized with discard. Request-only timeouts release payload maps but retain small run receipts so a late response can still be captured; Stop/unload clears them.
 

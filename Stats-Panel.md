@@ -284,7 +284,7 @@ Filter to stats documents with:
 
 
 ## Traffic and memory (constraints)
-- **Behaviour:** Ordinary live Proxy documents are built on native Proxy callbacks; other live HTTP tools use general HTTP callbacks, without History lookup or Notes mutation. Independent streaming observations are built on a single cost-paced background History worker. Both use the bounded traffic queue; database sends run off the callback thread (see [Contributor Guide - Traffic export path](Contributor-Guide#traffic-export-path-offload-and-batching)). The traffic path uses **chunked** request body (NDJSON written incrementally from the queue) so it does not assemble a full batch list or full `BulkRequest` in memory. Batching, time-based flush, and a 5MB cap per bulk request bound delivery work separately from stream observation limits. Video responses are always metadata-only in both destinations; that policy is separate from database Body Truncations.
+- **Behaviour:** Ordinary live Proxy documents are built on native Proxy callbacks; other live HTTP tools use general HTTP callbacks, without History lookup or Notes mutation. Independent streaming observations are built on a single cost-paced background History worker. Both use the bounded traffic queue; database sends run off the callback thread (see [Contributor Guide - Traffic export path](Contributor-Guide#traffic-export-path-offload-and-batching)). The traffic path drains the queue into time- and byte-bounded NDJSON batches for the standard Bulk API (not the Streaming Bulk API). Each request body is materialized before signing and sending; this is batch chunking, not HTTP chunked transfer, and it avoids assembling a full `BulkRequest` object. Batching, time-based flush, and a 5 MiB cap per bulk request bound delivery work separately from stream observation limits. Video responses are always metadata-only in both destinations; that policy is separate from database Body Truncations.
 - **Managed temp root:** Automatic, non-user-chosen exporter disk writes use one root named `{java.io.tmpdir}/burp-exporter`. Sensitive artifacts live below `instances/<instance-id>/projects/<project-id>/...`, not in shared flat spill directories.
 - **Instance ownership:** Every loaded extension instance holds an operating-system lock on its instance tree. Directories and files must be real, non-symlink, owned by the running principal, and restricted to that owner. Startup cleans only abandoned unlocked instance trees; a live instance's tree is never traversed as abandoned data.
 - **Spill path:** Current-run traffic overflow uses the active instance/project `spill` directory. Stop/unload discards it, and abandoned crash artifacts are discarded during a later safe startup; spill is never replayed into a new export run.
@@ -299,7 +299,7 @@ Canonical list for contributors; users use Misc Stats rows (hover for detail). I
 
 | Guard | Misc Stats signal |
 | ----- | ----------------- |
-| Bounded traffic queue + chunked NDJSON bulk | Traffic queue size/bytes, queue drops |
+| Bounded traffic queue + batched NDJSON bulk | Traffic queue size/bytes, queue drops |
 | Single cost-paced streaming observer, 256 candidates and five-minute deadlines | Streaming Recovery; longer waits and missed observations are possible under load |
 | Adaptive batch size + 5 MiB payload cap | Current batch size, throughput |
 | Bounded retry queues + retention eviction | Retry queue depth/bytes, drop reasons |

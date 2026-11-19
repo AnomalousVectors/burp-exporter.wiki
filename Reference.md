@@ -25,7 +25,7 @@ Deep detail that does **not** map 1:1 to a single Config, Log, or Stats control.
 | Build and internals | [Contributor Guide](Contributor-Guide) |
 | Cross-panel integrity and queries | This page |
 
-**OpenSearch API:** [Bulk API](https://docs.opensearch.org/latest/api-reference/document-apis/bulk/) | [Bulk streaming](https://docs.opensearch.org/latest/api-reference/document-apis/bulk-streaming/) | [Java client bulk guide](https://github.com/opensearch-project/opensearch-java/blob/main/guides/bulk.md)
+**OpenSearch API:** [Bulk API](https://docs.opensearch.org/latest/api-reference/document-apis/bulk/) | [Java client bulk guide](https://github.com/opensearch-project/opensearch-java/blob/main/guides/bulk.md). Live traffic uses the standard Bulk API with materialized NDJSON batches, not the Streaming Bulk API.
 
 ## Data Integrity
 
@@ -513,7 +513,7 @@ These entries are usually informational.
 User-visible outcomes from export-efficiency work. Log signals: [Log Panel](Log-Panel). Metrics: [Stats Panel](Stats-Panel). `stats_snapshot` queries: [Stats Panel - Exporter stats_snapshot](Stats-Panel#exporter-stats_snapshot-in-opensearch).
 
 - Queue-backed traffic export with bounded memory and explicit backpressure
-- Ordinary live HTTP uses general callbacks and the traffic queue without callback-side History scanning or Notes mutation; streaming recovery uses a separate bounded, cost-paced History observer and destination delivery remains asynchronous
+- Ordinary live Proxy uses native Proxy callbacks; other live HTTP tools use general HTTP callbacks. Both use the traffic queue without callback-side History scanning or Notes mutation. Streaming recovery uses a separate bounded, cost-paced History observer, and destination delivery remains asynchronous.
 - Prepare-once documents reused for OpenSearch, file, Traffic Spill, and retry paths
 - If the live byte budget shrinks while a bulk waits for pacing, derived search copies are re-fitted and re-split before HTTP; original prepared documents and Files output stay unchanged.
 - Soft Outage paces the destination; **Traffic Spill** absorbs live-traffic overflow until **Full** (then reject new live traffic — preserve earliest; not drop-oldest). Snapshot indexes do not disk-spill.
