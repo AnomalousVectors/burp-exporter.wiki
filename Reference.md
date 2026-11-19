@@ -3,6 +3,7 @@ Deep detail that does **not** map 1:1 to a single Config, Log, or Stats control.
 ## On this page
 
 - **Data Integrity** - raw vs derived, OpenSearch write triage, agent HTTP layout, query cookbook; capacity / Failures accounting cross-links
+- **[Video response bodies](#video-response-bodies)** - fixed omission policy, classification, and query fields
 - **Live Proxy capture and History IDs** - server-facing evidence, source-specific IDs, read-only Notes, run boundaries, and troubleshooting
 - **Parameter integrity messages** - DEBUG log catalog and wiki anchors (Log + Stats cross-surface)
 - **Export efficiency** - cross-cutting outcomes; implementation in Contributor Guide
@@ -32,7 +33,7 @@ This section helps answer the first question raised by an integrity log: **was r
 
 #### Overview
 
-- Raw HTTP evidence is the primary fidelity guarantee. Files retain the full prepared document. `body.b64` is the exact captured wire representation; `body.decoded_b64` is the deepest successfully decoded `Content-Encoding` representation when at least one layer was removed. Database export normally retains both available representations and WebSocket payload bytes, but may prefix-truncate large search fields under bulk-budget pressure; affected objects set `truncated=true`, `meta.search_truncated=true`, and length fields retain the original captured wire length.
+- Raw HTTP evidence is the primary fidelity guarantee. Files retain the full prepared document after capture policy and field selection. [Video response payloads](#video-response-bodies) are always omitted with an explicit reason. For included payloads, `body.b64` is the exact captured wire representation; `body.decoded_b64` is the deepest successfully decoded `Content-Encoding` representation when at least one layer was removed. Database export normally retains both available representations and WebSocket payload bytes, but may prefix-truncate large search fields under bulk-budget pressure; affected objects set `truncated=true`, `meta.search_truncated=true`, and length fields retain the original captured wire length.
 - Derived fields such as `request.parameters`, `request.body.text`, `response.body.text`, `request.path.query`, `burp.repeater.*`, and exporter stats are convenience/search/analysis surfaces. They can be intentionally absent, capped, null, or best-effort without implying raw evidence was lost. Binary decoded data remains available in `decoded_b64` even when `text` is null.
 - Most high-cardinality or odd BODY-parameter signals in testing and research traffic come from fuzzing, analytics, stats, tracking, generated fields, compressed bodies, or intentionally noisy endpoints. Treat them as derived-field hygiene unless the host/endpoint and helper field matter to the analysis objective.
 - Exporter `stats_snapshot` data, LogPanel summaries, session stop Stats JSON, and `parameter_integrity_detail` documents are validation surfaces. LogPanel gives the bottom line and exact wiki anchor; OpenSearch drill-down is optional and useful only when the affected derived data may matter.
@@ -41,7 +42,7 @@ This section helps answer the first question raised by an integrity log: **was r
 
 This distinction separates derived-field adjustments from raw evidence loss:
 
-- **Wire evidence:** Files preserve full `body.b64` and the captured length. Database documents normally do too; when search-only pressure fitting activates, `body.b64` can contain a retained prefix while `body.length` stays the original wire length and `body.truncated=true` marks the difference.
+- **Wire evidence:** For included payloads, Files preserve full `body.b64` and the captured length. Database documents normally do too; when search-only pressure fitting activates, `body.b64` can contain a retained prefix while `body.length` stays the original wire length and `body.truncated=true` marks the difference. Unconditional video omission is a separate, explicitly marked policy applied to both destinations.
 - **Decoded evidence:** `body.decoded_b64` preserves the deepest successful progressive decode, even if the remaining representation is binary or a later encoding layer fails. `body.content_encoding.applied`, `.remaining`, and `.complete` make partial decoding explicit. Up to eight layers are attempted with an 8 MiB expanded-output bound per layer.
 - **Derived text:** `body.text` is searchable and useful for LLM/agent workflows, but it is conditional and derives from the deepest decoded bytes. A missing `body.text` usually means the representation is binary or the media type is not appropriate for text extraction; it does not mean the bytes were thrown away.
 - **Derived parameters:** `request.parameters` is a search helper built from Montoya parameter APIs plus exporter safeguards. It may be capped, supplemented, or intentionally incomplete while raw body bytes remain complete.
@@ -170,7 +171,7 @@ WebSocket traffic uses `websocket.message_type` for the type supplied by Burp an
 - Document shape is built in Java. The mapping describes what OpenSearch can index; it does not decide which fields producers emit.
 - The **Fields** panel controls document `_source` only. Unchecked optional leaves are stripped before export; the index schema is unchanged.
 - Required metadata fields (`meta.schema_version`, `meta.extension_version`, `meta.indexed_at`) are always present on exported documents.
-- Files preserve complete body evidence. Database pressure fitting may shorten `body.b64`, `body.decoded_b64`, and `body.text` while preserving original wire length and setting `body.truncated=true` plus `meta.search_truncated=true`.
+- Files preserve the complete prepared representation after capture policy and field selection. Database pressure fitting may shorten `body.b64`, `body.decoded_b64`, and `body.text` while preserving original wire length and setting `body.truncated=true` plus `meta.search_truncated=true`. Video omission applies before either destination and uses its own reason fields.
 - **Upgrade / schema mismatch:** If indexes predate an extension upgrade, delete affected indexes and **Start** again so current bundled mappings apply (including `body.b64`, `body.decoded_b64`, `body.content_encoding.*`, and optional `body.text`).
 
 #### Export size limits
@@ -179,10 +180,11 @@ These limits prevent one derived field or document from destabilizing the export
 
 | Mechanism | Effect | Threshold | Integrity impact |
 | --------- | ------ | --------- | ---------------- |
+| Video response body policy | Omits classified video response payloads in both destinations; metadata and observed length remain available when selected. | All classified video responses, regardless of size; no override | `body.omitted=true` and `body.omission_reason=video_response_body_disabled` distinguish intentional omission from missing capture or search truncation. |
 | URL / BODY parameter lists | Keeps the first 1,000 structured parameters. Raw URL and body evidence remain available unless the separate search-pressure fitter later activates. | 1,000 entries per source/type | Derived parameter enumeration can be incomplete. |
 | Content-Encoding decompression | Stops safely at the first unsupported, malformed, or over-limit layer; wire `body.b64` and the deepest successful `body.decoded_b64` remain available. | 8 MiB per step; 8 layers | `body.content_encoding.remaining` explains unfinished work; `body.text` may be absent while binary decoded bytes remain. |
 | Mapping `ignore_above` | Keeps the value in `_source` but omits the over-long keyword term from exact search, sorting, and aggregation. | 8,191 characters on guarded keyword fields | Exact `.raw` queries may miss the value; `_source` retains it. |
-| Live database bulk budget | Derives a search-only fitted copy, prefix-truncating bodies/payloads and then other large fields/lists as needed. | Adaptive 512 KiB-5 MiB request ceiling | Indexed payload can be incomplete; `truncated=true`, original length, and `meta.search_truncated=true` make this queryable. Files remain full fidelity. |
+| Live database bulk budget | Derives a search-only fitted copy, prefix-truncating bodies/payloads and then other large fields/lists as needed. | Adaptive 512 KiB-5 MiB request ceiling | Indexed payload can be incomplete; `truncated=true`, original length, and `meta.search_truncated=true` make this queryable. Files retain the prepared representation unchanged. |
 | Absolute maximum fit | Permanently rejects a search document only when the smallest supported fitted shape still exceeds 5 MiB. | 5 MiB | Database document is absent; rich ERROR and `max_fit_exceeded` reason identify it. Files copy remains unchanged. |
 | Mapping/parse/validation rejection | Stops retrying deterministic poison work. | Destination rejection | Database document is absent; inspect Permanent Drop Reasons and ERROR detail. |
 | Traffic queue/spill/retry admission | Rejects new work when bounded memory/disk rails are exhausted. | Live runtime budgets | Document may never be exported; Stats and overflow summaries record the loss. |
@@ -194,9 +196,20 @@ Useful database queries:
 meta.search_truncated:true
 response.body.truncated:true
 response.body.truncated:true AND response.body.length:>1048576
+response.body.omitted:true
 ```
 
 For Findings evidence, apply the same checks under `requests_responses.request.body` or `requests_responses.response.body`. Length is the original captured size, not the retained prefix size.
+
+#### Video response bodies
+
+**Video response payloads are always omitted.** There is no UI option or configuration override. This avoids copying, Base64-encoding, decoding, and serializing video payloads in the exporter while preserving application metadata. The policy applies to HTTP responses in live and historical Traffic, Sitemap, Findings request/response evidence, and Findings Collaborator HTTP evidence. It does not change requests, browser delivery, or Burp's own retention.
+
+A declared `Content-Type: video/*` selects metadata-only export. If Content-Type is absent or blank, Burp's VIDEO classification can also select it. An explicit non-video Content-Type takes precedence over a video-like inferred classification. File extensions and a blanket binary-body test are not used: protobuf/gRPC, NDJSON, multipart feeds, ordinary binary downloads, and text media manifests are not omitted merely because they stream or contain binary data. Audio and images are not covered by this video-specific policy.
+
+An omitted response has `body.omitted=true` and `body.omission_reason=video_response_body_disabled`. These reason fields are required when present and survive disabling optional fields. Selected request data, response status, headers, cookies, body offset, observed body length, timing, and source metadata remain available. Payload `b64`, `decoded_b64`, and text are absent or null; Collaborator raw-response bytes are also withheld so they do not bypass the policy. Missing or empty unrelated containers are not added just to hold omission fields.
+
+This is a content policy, not a general size cap: a large non-video body can still be acquired and exported, and a public Burp response accessor may allocate a complete body before the exporter can classify it. The five-minute observation limit bounds how long a stream is watched, not how large one body can become. Import Config has no setting that enables video payloads; an unrecognized `capture` section is skipped with a warning and leaves this omission policy unchanged.
 
 #### Malformed typed helpers
 
@@ -311,10 +324,13 @@ For streaming live Proxy traffic, the exporter reads fresh History views on one 
 | `meta.capture.window_ends_at` | Five-minute observation deadline measured from request receipt. |
 | `meta.capture.response_state` | `observed_completion_unknown`, or `incomplete_declared_length` / `inconsistent_declared_length` when an unencoded, unframed response disagrees with its declared length. Length agreement is not completion proof. |
 | `meta.capture.observation_state` | `observing`, or `stopped` if a bounded final Stop observation was available. Neither state proves the response is complete. |
+| `meta.capture.grpc_status_state` | On History-backed `application/grpc*` responses, `observed` when the public response exposes a `grpc-status` header, otherwise `not_observed`. This describes availability, not RPC success. |
 
 Capture fields are required when supplied by their producer; optional field selection does not strip them. Callback documents supply only the source label. To choose the latest available stream snapshot, filter `meta.capture.source=proxy_history_stream`, group by `meta.capture.id`, and select the largest `meta.capture.revision`. Do not sum snapshot body lengths or treat every revision as another request. A callback request-only or complete record can overlap these snapshots; there is no proven callback-to-History join or automatic cross-source deduplication.
 
-Each revision is a full observation, not an append-only delta or a replacement of the previous revision. Its capture ID and revision number identify that observation series; its prepared-operation ID separately preserves delivery identity across retry/spill/Files and Database. The seven Traffic capture fields appear as required, non-toggleable metadata in **Index Fields**, with source tooltips explaining where values come from. Existing explicit Proxy History snapshots keep their own source contract and do not acquire a streaming capture label merely because their response is SSE.
+Each revision is a full observation, not an append-only delta or a replacement of the previous revision. Its capture ID and revision number identify that observation series; its prepared-operation ID separately preserves delivery identity across retry/spill/Files and Database. Traffic capture fields appear as required, non-toggleable metadata in **Index Fields**, with source tooltips explaining where values come from. Existing explicit Proxy History snapshots keep their own source contract and do not acquire a streaming capture label merely because their response is SSE.
+
+For gRPC, an HTTP 200 response and intact message bytes do not establish a successful RPC. Burp's original History response can omit trailing status that is available through an ordinary response callback. Recovery retains the available body and marks status availability; it does not guess a successful status or combine a callback's trailers with a History row through an unproven match. This field is not a general trailer-capture guarantee.
 
 The observer does not fabricate a response when History has none. It waits for a retained original response before emitting a recovered sent-request/response pair. A held request can change before forwarding; its provisional contents are not exported as a recovered sent request.
 
@@ -342,13 +358,19 @@ Known candidates use this request-age schedule:
 | 3 minutes to under 5 minutes | 30 seconds |
 | 5 minutes or later | No further observation of that exchange |
 
-These are target minimum intervals. The worker also measures each completed Burp/read/document-preparation pass and schedules the next pass no earlier than ten times that duration from the previous pass's start. A 200 ms pass makes the next pass eligible no earlier than about two seconds after its start; a one-second pass makes it eligible no earlier than about ten seconds. The response's age interval, competing candidates, and scheduler delays can extend the wait. An individual Burp API call can outlast the scheduling budget.
+These are target minimum intervals. For a classified stream, the worker also uses the last observed wire-body size at a pacing rate of **256 KiB per second**: the next target interval is the larger of the age interval and `observed bytes / 256 KiB`, capped at five minutes. An 8 MiB body therefore has at least a 32-second target interval, unless its remaining observation window ends sooner. This slows repeated full-body acquisition; it is not a network throttle, a guaranteed aggregate byte rate, or a maximum body size.
 
-Unchanged observations do not produce another normal snapshot, but detecting a change still requires acquiring and fingerprinting the current content. A quiet stream occupies a candidate slot until its deadline, removal, or Stop. Time spent intercepting a request or waiting for response headers counts toward the same five-minute window.
+The worker measures each completed Burp/read/document-preparation pass and schedules the next pass no earlier than ten times that duration from the previous pass's start. A 200 ms pass makes the next pass eligible no earlier than about two seconds after its start; a one-second pass makes it eligible no earlier than about ten seconds. Due exchanges that have gone longest without an attempted read are considered first. Regular passes stop starting additional reads once about 100 ms has elapsed, but the first public API call cannot be interrupted at that checkpoint. Enumeration, byte-aware pacing, competing candidates, and scheduler delays can all extend the wait.
+
+Unchanged observations do not produce another normal snapshot. The worker still acquires the current content and compares raw response bytes and metadata, but skips repeated response Base64 encoding, decompression, and text preparation when those inputs are unchanged. Same-length body edits, header changes, and changes to exported request or History metadata remain eligible for a new snapshot. Only comparison digests are retained between polls, not cached full response bodies. A quiet stream occupies a candidate slot until its deadline, removal, or Stop. Time spent intercepting a request or waiting for response headers counts toward the same five-minute window.
 
 Each changed snapshot contains the **full currently selected request/response representation**, not just newly arrived bytes. For example, 100 KiB, 200 KiB, and 300 KiB body snapshots retain three observations, not one 300 KiB document. Growing streams can therefore use substantially more storage and destination bandwidth than their latest body alone. Files retain each prepared snapshot; the search-only pressure fitter can shorten the database copy and marks that separately. A partial observation and a search-truncated copy are different conditions.
 
 The 256-candidate cap bounds tracking, not total response bytes or the size of one public API response copy. A large body can be expensive to acquire, hash, and serialize even when only one exchange is tracked. Narrow export scope where practical and review observation counters alongside destination delivery results.
+
+Graceful **Stop** attempts a final refresh of tracked rows on the same worker within the existing **20-second shared shutdown budget**. The refresh receives at most **half the remaining time**, up to about ten seconds when Stop has just begun. It also leaves at least five seconds for delivery and cleanup, plus a separate one-second worker-teardown allowance. If six seconds or less remain, no new final pass is started. Time already spent stopping other work reduces the allowance; these are shares of the existing budget, not additional shutdown time.
+
+The final pass bypasses the regular 100 ms work slice and ordinary polling delays, but cannot guarantee a fresh read for every row. A busy or non-cooperative API call can consume the allowance. The worker checks the final-read deadline before admitting an observation, and late reads cannot publish after closure or into another run. Already admitted snapshots still drain during the remaining shutdown time. An unchanged row can produce a final `stopped` observation so its last successful refresh is visible. Nonzero `final_unread` and a warning identify rows not successfully refreshed during this pass. Zero means that pass refreshed the tracked rows, not that all streams ended or every possible exchange was captured. Stop does not wait for stream completion or hold up proxy forwarding.
 
 Observation pacing is separate from database backoff. OpenSearch cooldowns and retries protect delivery after queue admission; streaming pacing controls when evidence is read from Burp. Successful delivery cannot supply bytes that were never observed, and queue admission is not a delivery acknowledgement. See [Database Capacity](Stats-Panel#database-capacity).
 
@@ -365,6 +387,8 @@ A request without a response follows the existing approximately 120-second reque
 Stop closes new request admission and drains accepted destination work within its existing budget. Pending run-local state is discarded at Stop/unload, not replayed on a later Start. Final run-token admission prevents delayed document preparation from refilling a stopped/newer run's queue.
 
 Live-traffic disk overflow uses Traffic Spill: **768 MiB per Burp project across instances**, with a separate **1 GiB free-space reserve**. Protected storage and abandoned-instance filesystem cleanup never rewrite traffic Notes.
+
+Spill recovery preserves an admitted document's full captured body and prepared delivery identity; it does not shorten large bodies to fit an internal JSON string limit. Existing search-side fitting remains separate and does not shorten Files output. A malformed spill record is discarded with an ERROR log and counted in Traffic Spill's **Dropped** total, even though it never reaches either destination writer.
 
 Reconcile source Counts, queue/spill/retry state, streaming coverage, and final Stop summaries in [Stats](Stats-Panel) and [Log](Log-Panel). A successful connection test or queue admission is not proof of successful indexing. Spot-check the exported sent request and original server response. Explicit History snapshots and History-backed stream observations can be checked against their UI row IDs. An unavailable callback History ID is the intentional source contract, not a failed lookup.
 
