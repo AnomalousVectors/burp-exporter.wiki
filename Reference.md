@@ -252,6 +252,8 @@ For a broad check that any helper was ignored, use:
 - **Bulk action `_id`:** Each newly prepared export operation receives a client-generated UUID. The identifier is action metadata, not `_source`, and remains stable across retries, spill, search fitting, and the matching Files NDJSON pair.
 - **Bulk NDJSON files:** Each document is two lines: `{"index":{"_id":"..."}}` followed by the JSON body. `_index` is omitted so the user selects the destination through `/{index}/_bulk`.
 
+- **Database acknowledgment integrity:** If a Bulk response contains more item results than the exporter sent, the response cannot be reconciled safely (`bulk_response_item_count_mismatch`). The exporter treats every attempted operation as retryable instead of counting surplus successes or treating an ambiguous item as a permanent rejection. Retries reuse the original operation IDs, so an operation already accepted by the database updates that same document rather than creating another copy. This does not rewrite Files output. The usual [bounded retry and Stop behavior](Log-Panel#export-retries-and-outage) still applies; check **Failures**, **Recovered Failures**, and **Permanent Drops** when assessing delivery. Log catalog: [Indexing failures](Log-Panel#indexing-failures-ingestion).
+
 ##### Deduplication policy
 
 | Mechanism | Scope | Purpose |
