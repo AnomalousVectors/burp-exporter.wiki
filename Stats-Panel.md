@@ -48,6 +48,7 @@ Destination-gated visibility (current-run relevance):
 - **Database** sections/rows only when the Database destination is selected.
 - **Both** when both destinations are selected.
 - **Traffic Spill** metrics (Overview **Traffic Spill Status** and the **Traffic Spill** detail group) show when live traffic export is relevant to the active sink(s).
+- **Streaming Recovery** has its own detail group when traffic export is relevant to Files and/or Database; it is not part of Overview.
 
 There is no pace control in the UI. Shared AIMD capacity control applies to all search destinations. Larger destination capacity can improve throughput, while client backoff, spill, retry, and resume are designed to preserve progress on constrained deployments.
 
@@ -58,17 +59,17 @@ First Misc Stats section (product label **Overview**; older docs said **Global**
 | Row | Meaning | Color |
 | --- | ------- | ----- |
 | **Export Running** | Whether export is currently running. | **Yes** green / **No** red |
-| **Soft Outage** | `Yes` while gateway/timeout/`429`-class pressure is pacing export via the shared cooldown and retry drain. The database destination stays **enabled**. Repeated auth `401`/`403` uses the separate **Authorization Recovery** state. Clears after meaningful payload / retry-drain progress - **not** from exporter log/stats singles alone. Soft Outage / hard cooldown can pause non-final exporter pushes. | **Yes** yellow / **No** green |
+| **Soft Outage** | `Yes` while gateway/timeout/`429`-class pressure is pacing export via the shared cooldown and retry drain. The database destination stays **enabled**. Repeated auth `401`/`403` uses the separate **Authorization Recovery** state. Clears after meaningful payload / retry-drain progress - **not** from exporter log/stats singles alone. Soft Outage / hard cooldown can pause non-final exporter pushes. | **Yes** yellow and bold / **No** default font |
+| **Authorization Failures** | `No` during normal operation; automatic authorization recovery shows the pause duration, retained backlog, and next probe. | Active pause yellow and bold / **No** default font |
+| **Traffic Spill Status** | Live-traffic overflow valve: **Ready** (empty), **In use** (holds backlog), **Full** (cannot accept more; new live traffic rejected so earliest backlog is kept). Complements Soft Outage across all search destinations. | **Ready** / **In use** default font; **Full** red |
 | **Database Exported Size** | Total bytes successfully exported to the search database this run (shown when Database is enabled). | Default font |
 | **Files Exported Size** | Total bytes successfully written to the files destination this run (shown when Files is enabled). | Default font |
-| **Traffic Spill Status** | Live-traffic overflow valve: **Ready** (empty), **In use** (holds backlog), **Full** (cannot accept more; new live traffic rejected so earliest backlog is kept). Complements Soft Outage across all search destinations. | **Ready** / **In use** default font; **Full** red |
-| **Streaming Recovery** | Independent History-backed observation status for streaming live Proxy export; see the counters below. | Default font |
 
 ### Streaming Recovery
 
-This Overview row describes the background observer, not the connection or destination's completion state. **Stopped** preserves the last observer summary for review; it does not mean every response was complete.
+The **Streaming Recovery** detail group contains a **Status** row. In the panel and **Copy** output it follows **Traffic Spill**, separately from Overview. It describes the background observer, not the connection or destination's completion state. **Stopped** preserves the last observer summary for review; it does not mean every response was complete.
 
-The same status is included in Stats **Copy** output under Overview. `Not running` is the initial observer status; a stopped summary describes the finished observer and is not itself a new workload. The row is distinct from database throughput, capacity cooldowns, queue/spill delivery, and retry status.
+Stats **Copy** and Stop's `misc_stats` summary use a separate `Streaming Recovery` section with a `Status` value. The group appears when traffic export is relevant to either destination. `Not running` is the initial observer status; a stopped summary describes the finished observer and is not itself a new workload. Streaming Recovery is not included in Exporter-index `stats_snapshot` documents.
 
 | Counter | Meaning |
 | ------- | ------- |
@@ -81,11 +82,11 @@ The same status is included in Stats **Copy** output under Overview. `Not runnin
 | `snapshot_wire_bytes` | Sum of observed source response-body lengths across admitted stream revisions. Repeated full snapshots count again; omitted video bodies also contribute their observed length. This is not distinct traffic volume, serialized bytes, memory usage, or destination storage size. |
 | `final_unread` | At Stop, tracked rows not successfully refreshed in the bounded final pass, or `not_attempted` when it did not begin. Nonzero can mean response tails are absent. Zero is not proof of stream completion, full discovery, or successful destination delivery. The value is a final-pass result, not an active polling backlog gauge. |
 
-Streaming snapshots appear under **Traffic → Proxy**, including when **Proxy History** is unchecked. Several revisions can represent one stream, and an independent live callback record may overlap them. Written/Exported totals therefore count document operations, not unique exchanges. Use `meta.capture.id` and the largest `meta.capture.revision` for the latest available stream observation. Zero write failures does not guarantee complete streaming coverage when retention, resource limits, Stop, or the five-minute cutoff prevented later observations. See [Reference](Reference#streaming-observations-and-coverage).
+Streaming snapshots appear under **Traffic → Proxy**, including when **Proxy History** is unchecked. Database keeps the latest successfully indexed revision per `meta.capture.id`, while Files append snapshots. **Exported** counts successful creates and replacements, not stored records; **Written** counts successful file appends. For example, two streams with five successfully delivered revisions each can show ten writes per destination but only two database records. An independent live callback record can coexist with a recovered stream. For Files, choose the largest `meta.capture.revision` per capture when you need its latest observation. Zero write failures does not guarantee complete streaming coverage when retention, resource limits, Stop, or the five-minute cutoff prevented later observations. See [Reference](Reference#streaming-observations-and-coverage).
 
 ### Database Session
 
-When a database destination is active, **Database Session** summarizes run-level delivery and recovery. **Authorization Recovery** shows `No` when normal, or the pause duration, retained retry backlog, and next automatic probe while repeated HTTP 401/403 responses are being recovered without stopping the run. **Count Basis** states that the live card, Database Counts table, **Copy** output, and Stop summaries use in-process session counters; Stop does not read database `_count` values back. **Permanent Drops** remains the authoritative total; **Permanent Drop Reasons** provides its stable reason breakdown as `reason=count` values:
+When a database destination is active, **Database Session** summarizes run-level delivery and recovery. Automatic authorization recovery appears in Overview's **Authorization Failures** row, separately from these session counters. **Count Basis** states that the live card, Database Counts table, **Copy** output, and Stop summaries use in-process session counters; Stop does not read database `_count` values back. **Permanent Drops** remains the authoritative total; **Permanent Drop Reasons** provides its stable reason breakdown as `reason=count` values:
 
 | Reason key | Meaning |
 | ---------- | ------- |
@@ -95,7 +96,7 @@ When a database destination is active, **Database Session** summarizes run-level
 | `destination_unavailable` | The configured database destination was unavailable or disabled before retry ownership could continue. |
 | `other` | A permanent lifecycle path not covered by the stable categories above. |
 
-The same reason summary appears in **Copy** output and the Stop `misc_stats` JSON. File documents are never shortened by search fitting. **Body Truncations** counts unique database/search documents whose large fields were prefix-fitted, while **Body Truncations by Index** identifies the affected logical indexes. Stable operation IDs prevent retries or repeated fitting from inflating these totals.
+The same reason summary appears in **Copy** output and the Stop `misc_stats` JSON. File documents are never shortened by search fitting. **Body Truncations** counts prepared database operations whose large fields were prefix-fitted, while **Body Truncations by Index** identifies the affected logical indexes. Stable operation IDs prevent retries or repeated fitting of the same operation from inflating these totals. Different stream revisions are separate operations, even though they replace the same stored database document.
 
 ### Database Capacity
 
@@ -191,7 +192,7 @@ Oddities seen on Amazon Hosted, Amazon Serverless, and stressed search destinati
 | Chart lull while export stays green | **Soft outage** / shared cooldown / flush-slot wait — export is still enabled and pacing. Check [Overview](#overview) Soft Outage, [Database Capacity](#database-capacity), and **Peak Cooldown Wait** / **Peak Flush Slot Wait** under [Database Run Peaks](#database-run-peaks). |
 | "Export stopped itself" but Config still Running | Soft outage or long cooldown — not an AUTH auto-disable. Repeated AUTH `401`/`403` pauses Database for automatic Authorization Recovery; capacity pressure paces it through Soft Outage. |
 | `_cat/indices?v` returns `403` on AOSS | Platform limitation for some cat APIs; use allowed index APIs / Dashboards instead of treating it as Burp auth failure. |
-| Destination `_count` differs from session **Exported** | Stats intentionally reports this run's in-process counters and does not read `_count` at Stop. Destination `_count` can include earlier runs or externally imported data. Use a fresh index base for one-run comparisons; nested mappings inflate Lucene/`_cat` counts, so use `_count` for logical totals. |
+| Destination `_count` differs from session **Exported** | Stats reports successful writes, not stored-record totals, and does not read `_count` at Stop. Stream replacements can make **Exported** exceed `_count` even in a fresh index; earlier runs, manual imports, and other writers can also affect the comparison. Use `_count` for logical totals; nested mappings inflate Lucene/`_cat` counts. |
 | CloudWatch `write-rejected=0` but Burp soft-outage | Client still saw gateway/timeout/item throttle; write-rejected is not the only capacity signal. |
 | **Failures** == **Recovered Failures** after a noisy run | Drain recovered; outstanding is zero even if both counters are large. |
 | Traffic sub-rows show `-` on Recovered | Recoveries were index-level / ambiguous while session totals already balance. |
@@ -204,7 +205,7 @@ Under Hosted/gateway collapse, flat histograms plus Soft Outage and Traffic Spil
 ## Export accounting and diff validation
 ### Document identity and dedupe
 
-`meta` fields, OpenSearch `_id` assignment, bulk NDJSON shape, and in-run dedupe mechanisms: [Reference - Document Identity, Dedupe, and Re-import](Reference#document-identity-dedupe-and-re-import).
+`meta` fields, database `_id` assignment, Bulk NDJSON shape, and in-run dedupe mechanisms: [Reference - Document Identity, Dedupe, and Re-import](Reference#document-identity-dedupe-and-re-import).
 
 ### Stats counters
 
@@ -212,16 +213,17 @@ Counters in StatsPanel, snapshot completion logs, and exporter `stats_snapshot` 
 
 | Counter | Meaning |
 | ------- | ------- |
-| **Exported** (OpenSearch) | Documents actually indexed this run (`created + updated` from bulk item `result`; `noop` and failures excluded) |
+| **Exported** (Database) | Successful writes this run (`created + updated` from Bulk item `result`), including streaming replacements; not a distinct stored-document count. Noops and failures are excluded. |
 | **Written** (file) | Documents committed this run; Bulk NDJSON uses an action/document line pair per document |
 
 **Re-export expectations:**
 
-- Each newly prepared operation receives a client-generated UUID in Bulk action `_id`. That ID remains stable across retries, search fitting, spill, and the corresponding Files line pair, preventing duplicate creates for the same prepared operation.
-- Re-sending the same NDJSON file uses the same action IDs and updates those documents. A later export run prepares new operation IDs, and append-mode Files output keeps the new action/document pairs after earlier content.
-- On a fresh destination index, successful session **Exported** counts can be compared with `_count`. On reused indexes, `_count` is cumulative and can also include manual imports or other writers.
+- Ordinary prepared operations use their own client-generated UUID as Bulk action `_id`. Streaming recovery revisions share their capture UUID as `_id` and use increasing strict external versions. Both forms preserve their identity across retry, search fitting, spill, and Files NDJSON serialization.
+- Equal or older owned streaming revisions are acknowledged as already present or superseded. They do not add an **Exported** write, exported-byte credit, or new failure. If such an acknowledgment resolves previously queued work, **Recovered Failures** can increase without another **Exported** write; the original failure count remains.
+- Re-sending NDJSON reuses its action IDs. Ordinary actions update their existing documents; guarded streaming actions replace only older versions and can return expected equal/older version conflicts. A later export run creates new identities, and append-mode Files output keeps the new pairs after earlier content.
+- Even on a fresh destination index, stream replacements can make session **Exported** exceed `_count`. On reused indexes, earlier runs, manual imports, and other writers also affect logical totals. File snapshots and database records need not have matching counts.
 
-**User checklist:** After a fresh index export, compare StatsPanel **Exported** to `_count` on the traffic index. Counters reset on each Start (`resetForRun`). Exporter `stats_snapshot` uses `indexes.<key>.exported` and `count` (same value).
+**User checklist:** Use **Exported** and failure/recovery counters to review delivery work, then `_count` and a spot `_search` to review stored records. For streaming recovery, check the capture ID, latest revision, and response content rather than expecting `_count` to equal the number of writes. Counters reset on each Start (`resetForRun`). Exporter `stats_snapshot` uses `indexes.<key>.exported` and `count` (same successful-write value).
 
 
 ## Exporter stats_snapshot in OpenSearch

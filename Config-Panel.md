@@ -60,7 +60,9 @@ See [Reference — source and field contract](Reference#live-proxy-capture-and-h
 
 Burp can deliver a streaming response to the browser without supplying the ordinary HTTP response callback. With **Traffic → Proxy** selected, a background observer therefore checks newly retained Proxy History rows for streaming responses. This is part of live Proxy capture, not an export of the existing History backlog. **Proxy History** can remain unchecked.
 
-The observer exports the row's **final sent request and original server response** as currently available. Changed content produces separately numbered snapshots; earlier snapshots are not overwritten. Use `meta.capture.source` to filter the three live sources: `live_proxy_callback` for native Proxy capture, `live_http_callback` for other live HTTP tools, and `proxy_history_stream` for History-backed streaming observations. A Proxy callback record, including a request-only timeout, can describe the same exchange as a streaming snapshot; these sources remain independent rather than being joined by a guessed match.
+The observer exports the row's **final sent request and original server response** as currently available. Changed content produces increasing snapshot revisions. **Database keeps the latest successfully indexed revision of each stream capture**, replacing its earlier revision; **Files append every admitted snapshot that is successfully written**. A delayed retry cannot replace newer database content with an older revision. This behavior is automatic and does not add a configuration option.
+
+Use `meta.capture.source` to filter the three live sources: `live_proxy_callback` for native Proxy capture, `live_http_callback` for other live HTTP tools, and `proxy_history_stream` for History-backed streaming observations. A Proxy callback record, including a request-only timeout, can describe the same exchange as a streaming snapshot; these sources remain independent rather than being joined by a guessed match. Separate retained rows, reconnects, and later export runs keep their own capture identities.
 
 - **Observation window:** up to five minutes from request receipt, or until Stop/unload. Polling gradually slows from a five-second target to 10, 20, then 30 seconds. Quiet periods and heartbeats do not extend the deadline.
 - **Resource limits:** one background worker tracks at most 256 candidates, favors the least recently read due exchanges, and slows further for large bodies or expensive Burp reads. Busy projects can have gaps in streaming coverage; review [Streaming Recovery](Stats-Panel#streaming-recovery) and capacity warnings.
@@ -76,7 +78,7 @@ Discovery and response refreshes share one worker, with slower polling as reques
 
 #### Snapshot size and capture scope
 
-Snapshots contain the **full currently selected request/response content**, not just new bytes, so growing streams can consume extra storage and bandwidth. Video response payloads are always omitted. The candidate cap does not bound body size. See [Reference — streaming observations](Reference#streaming-observations-and-coverage) for snapshot selection, byte costs, and capture limits.
+Snapshots contain the **full currently selected request/response content**, not just new bytes. Database replacement avoids retaining a separate searchable document for each revision, but repeated writes still use bandwidth and indexing work; Files continue to grow with appended snapshots. Video response payloads are always omitted. The candidate cap does not bound body size. Previously indexed separate revisions for the same stream remain until you manage them; Start does not consolidate them. See [Reference — streaming observations](Reference#streaming-observations-and-coverage) for snapshot selection, byte costs, and capture limits.
 
 This recovery path applies to **streaming live Proxy HTTP responses** only. It does not add streaming recovery to Repeater, Intruder, Scanner, or the other live HTTP tools. Existing WebSocket capture is a separate message-oriented path, not this History-body polling mechanism. Streaming recovery does not interpret application events, reconstruct media playback, or establish completion from an application-specific terminal message.
 
@@ -243,7 +245,7 @@ Tested on **t3.small.search**. Under capacity pressure the exporter paces via so
 
 Each run uses one file format:
 
-- **NDJSON** (`.ndjson`) - Bulk API-compatible output. Each document is two lines: an `index` action carrying a client-generated `_id`, then the document body. Re-sending the same file uses the same IDs; a later export run creates new operation IDs and appends new pairs.
+- **NDJSON** (`.ndjson`) - Bulk API-compatible output. Each document is two lines: an `index` action carrying a client-generated `_id`, then the document body. Streaming recovery revisions share their capture's `_id` and include `version` / `version_type: external` action metadata so an import can preserve latest-only replacement. Ordinary documents retain their own operation IDs. A later export run creates new identities and appends new pairs. See [Reference — document identity](Reference#document-identity-dedupe-and-re-import).
 - **JSONL** (`.jsonl`) - local analysis output: one JSON object per line with no bulk action metadata. It is not directly accepted by the Bulk API.
 
 The exporter writes one append-only file per selected logical index, does not rotate files, and leaves user-selected export roots separate from its managed spill directory. Stopping before archiving or handing files to another process leaves a complete, stable artifact. During a run, the exporter locks the normalized output directory and verifies each selected file's identity and expected size. External deletion, replacement, truncation, or growth fails Files closed; a configured Database destination may continue.
@@ -257,6 +259,7 @@ For a successful upload:
 - `.ndjson` files go to their matching `/{index}/_bulk` endpoint; `.jsonl` has no Bulk action metadata, and the NDJSON action line intentionally omits `_index`.
 - A destination index with compatible mappings preserves Burp Exporter field shapes without relying on dynamic auto-creation.
 - Splitting or batching retains complete action/document pairs and the final newline.
+- Preserve streaming actions' `_id`, `version`, and `version_type`. Replaying an equal or older revision can return an item-level HTTP `409` version conflict because the destination already holds that revision or a newer one; inspect individual results rather than treating every conflict as a lost document. This is different from an authentication, mapping, or other ingestion error.
 - The Bulk API response-level `errors` field and item errors report ingestion problems; `_count` and a spot `_search` provide destination-side validation.
 - Large files can be divided into smaller requests to fit service or proxy limits. Vendor examples often use small files, and managed services publish separate production batching and request-size guidance.
 
