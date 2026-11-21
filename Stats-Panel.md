@@ -162,7 +162,7 @@ In-app Misc Stats tooltips cite Data Integrity guidance without clickable URLs. 
 
 | Phase | Typical behaviour |
 | ----- | ----------------- |
-| **Idle** (loaded, export stopped) | No measurable memory growth from this extension; Stats dashboard refresh is quiesced. |
+| **Idle** (loaded, export stopped) | Stats dashboard refresh slows from approximately **3s** to **15s**. JVM memory can still fluctuate while export is stopped. |
 | **Active export, moderate load** | A few hundred MiB above baseline, dominated by Burp snapshot reads and configured queue depth. |
 | **Active export, heavy load** | Bounded by traffic/retry queue capacity, a fixed 64 MiB / 1,024-permit prepared build-ahead envelope, one heavy snapshot engine run at a time, the bulk payload cap, and in-flight bulks - not by total documents observed. |
 | **After Stop** | Queues drain; connection pools close asynchronously. Committed JVM heap may remain elevated until the next GC cycle (OpenJDK behaviour). |
@@ -174,11 +174,11 @@ Misc Stats OpenSearch subgroups (Session, Traffic, Traffic Spill, Retry) help di
 
 ## Stop reconciliation (Log panel lines)
 
-On **Stop**, the exporter first attempts one final `stats_snapshot` write when Database and Exporter are active. It then validates selected Files artifacts and logs compact `[Stats] Session stop` JSON for `file_counts` (when Files is selected) and `misc_stats`. There is no Stop `search_counts` entry and no database `_refresh` / `_count` readback.
+During graceful **Stop**, the exporter attempts one final `stats_snapshot` write when **Exporter → Stats** is selected and at least one Files or Database destination remains enabled, subject to the remaining Stop budget. It then validates selected Files artifacts and logs compact `[Stats] Session stop` JSON for `file_counts` (when Files is selected) and `misc_stats`. There is no Stop `search_counts` entry and no database `_refresh` / `_count` readback.
 
 - **File completion** - `file_counts` carries the same Written, Failures, Retry Attempts, Baseline, Appended, Final Size, Integrity, Last Append, and Last Error values shown in File Counts / Copy.
 - **Database completion** - Database Counts and Copy retain session counters. Destination-side totals remain queryable through that product's APIs after Stop.
-- **Final stats push** - one last `stats_snapshot` to the Exporter index when applicable (`[Stats] Final exporter stats push: success.` or WARN on failure).
+- **Final stats push** - one last `stats_snapshot` to the enabled Files and/or Database destinations when applicable (`[Stats] Final exporter stats push: success.` or WARN on failure).
 
 Compare session counters and `stats_snapshot` when troubleshooting delivery. Destination `_count` is available separately when a user needs destination-side validation; nested Lucene documents can inflate `_cat/indices` counts, while `_count` reports logical totals.
 
@@ -304,10 +304,10 @@ Canonical list for contributors; users use Misc Stats rows (hover for detail). I
 | Bounded traffic queue + batched NDJSON bulk | Traffic queue size/bytes, queue drops |
 | Single cost-paced streaming observer, 256 candidates and five-minute deadlines | Streaming Recovery; longer waits and missed observations are possible under load |
 | Adaptive batch size + 5 MiB payload cap | Current batch size, throughput |
-| Bounded retry queues + retention eviction | Retry queue depth/bytes, drop reasons |
+| Byte-/headroom-bounded retry queues + 50,000-document per-index safety rail; no age-based expiry | Retry queue depth/bytes, drop reasons |
 | Per-project spill cap + 1 GiB free-space reserve | Spill queue docs/MiB and spill drop reasons |
 | Parameter-enumeration short-circuit | `docs_with_skipped_body_enumeration` in `stats_snapshot` |
-| Idle dashboard quiesce (export stopped) | Dashboard refresh slows; see [Resource phases](#resource-phases-and-memory) |
+| Idle dashboard refresh throttling (export stopped) | Dashboard refresh slows; see [Resource phases](#resource-phases-and-memory) |
 | OpenSearch pool close on Stop/unload | Bulk in-flight returns to zero after Stop |
 | Off-thread snapshots and HTTP enqueue | No OpenSearch calls on Burp HTTP thread |
 | Snapshot pacing (`SnapshotPacing`) | EDT monitor lines in Log on tick budget miss |

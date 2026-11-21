@@ -68,9 +68,9 @@ These entries affect whether documents reached OpenSearch or whether exact-searc
 
 ###### permanent_drops
 
-**Definition:** OpenSearch rejected a document in a way that retrying will not fix under the current mapping/data shape.
+**Definition:** Database work was permanently rejected or discarded rather than retained for retry. Reasons include mapping or validation rejection, failure to fit the absolute document-size limit, an unavailable destination, and undrained work discarded during Stop. **Permanent Drop Reasons** distinguishes these cases.
 
-**Impact:** OpenSearch may be missing documents. Non-zero permanent drops are actionable. file export may still have written the document if file sinks are enabled, but OpenSearch is missing the rejected document.
+**Impact:** The database may be missing affected documents or updates. Non-zero permanent drops are actionable; check the reason breakdown to understand why delivery ended. Files may still contain the document when that destination is enabled.
 
 **Example:** retry coordinator logs include `[PERMANENT]`, and Stats rows show non-zero `Permanent Drops`.
 
@@ -538,7 +538,7 @@ Implementation detail (orchestration, traffic offload/batching, batch controller
 | ------- | --------- |
 | No cluster / connection refused | [OpenSearch Home](https://github.com/AnomalousVectors/opensearch/wiki); Config **Test Connection** tooltip |
 | Base URL rejected before connection | Supply only an absolute HTTP(S) root endpoint: scheme, host, and optional port. Remove paths, query strings, fragments, and embedded credentials. [Config — Destinations](Config-Panel#destinations) |
-| Start fails on existing index settings | When Log names a confirmed mismatch, the index uses shard, replica-allocation, or refresh settings that do not match the selected deployment. Start does not mutate or delete it; correct the settings or delete/recreate the index. HTTP 401/403 on the optional `_settings` inspection now warns and continues unverified for least-privilege principals. [Config - Control actions](Config-Panel#control-actions) |
+| Database fails to start on existing index settings | When Log names a confirmed mismatch, the index uses shard, replica-allocation, or refresh settings that do not match the selected deployment. Start does not mutate or delete it; correct the settings or delete/recreate the index. An already initialized Files destination can continue alone. HTTP 401/403 on the optional `_settings` inspection now warns and continues unverified for least-privilege principals. [Config - Control actions](Config-Panel#control-actions) |
 | Authorization disappears during a run | Database enters Authorization Recovery instead of stopping. Queued retries remain retained; automatic probes use increasing backoff. After access returns, selected index settings/mappings are revalidated and reproducible snapshots are replayed to Database only when the cluster changed or indexes were recreated. [Config - Credential lifetime](Config-Panel#credential-lifetime-and-mid-run-auth-failures); [Log - Export retries](Log-Panel#export-retries-and-outage) |
 | Backlog done but database not caught up | [Log — Run health](Log-Panel#run-health); [Stats — Failures vs Recovered](Stats-Panel#file-counts-and-database-counts) |
 | Live Proxy documents absent or delayed | Check run readiness, selected Proxy source, scope, Traffic Counts, pending orphans, queue/spill and destination failures/retries. Live export has no History-identity prerequisite. [Live Proxy capture](#live-proxy-capture-and-history-ids) |

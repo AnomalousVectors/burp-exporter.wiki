@@ -42,7 +42,7 @@ For a full local build with OpenSearch integration tests, inspect the destinatio
 
 ```shell
 curl -sk -u "<user>:<password>" "https://opensearch.url:9200/_cat/indices?v" \
-  && ./gradlew clean build -POPENSEARCH_USER=<user> -POPENSEARCH_PASSWORD=<password> \
+  && ./gradlew clean build '-POPENSEARCH_USER=<user>' '-POPENSEARCH_PASSWORD=<password>' \
   && curl -sk -u "<user>:<password>" "https://opensearch.url:9200/_cat/indices?v"
 ```
 
