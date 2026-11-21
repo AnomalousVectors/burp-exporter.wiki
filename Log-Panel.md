@@ -62,13 +62,13 @@ On **Start**, major export paths log completion totals you can use as a run chec
 | ---- | -------------------- | ----------------- |
 | Traffic startup backlog finishes | `[StartupExport] Traffic: startup backlog complete` | Aggregate startup traffic docs across Repeater Tabs, Proxy WebSocket history, and Proxy History, with per-source counts and file/OpenSearch failure totals |
 | Adaptive startup slice completes | `[StartupExport] <source>: slice lane=... range=... count=... bytes=... elapsedMs=... nextTarget=... reason=...` | Findings, Sitemap, Proxy History, and Proxy WebSocket each start at **50** items, target about **15 s** per completed slice, and adapt independently within **1-250** items from per-lane prepared-byte and throughput history before yielding to the next lane |
-| Per traffic source completes | `[SnapshotExport] Repeater Tabs:` / `Proxy WebSocket:` / `Proxy History:` | Per-source captured, file-written, and OpenSearch-exported counts |
+| Per traffic source completes | `[StartupExport] Repeater Tabs:` / `[SnapshotExport] Proxy WebSocket:` / `Proxy History:` | Per-source captured, file-written, and OpenSearch-exported counts |
 | Findings / Sitemap / Proxy WS historic snapshots | `[SnapshotExport] Findings:` / `Sitemap:` / `Proxy WebSocket: snapshot complete` | Snapshot captured vs written vs exported; zero failures on a clean run |
 | Sitemap scope/dedupe | `[SnapshotExport] Sitemap: backlog filters:` | How many site-map rows were seen, exported, skipped for scope, or skipped as duplicates within the run |
 
 Findings startup summaries also reconcile **seen vs exported** issue counts, including severity-filter skips.
 
-**Key takeaways:** `[SnapshotExport]` and `[StartupExport]` completion lines provide the authoritative per-source totals. A Repeater Tabs `capture complete` line may temporarily show `delivery_pending=true`; the aggregate Traffic completion line refreshes its delivery counters and reconciles Repeater Tabs + Proxy WebSocket + Proxy History.
+**Key takeaways:** `[SnapshotExport]` and `[StartupExport]` completion lines provide the authoritative per-source totals. A Repeater Tabs `capture complete` line may temporarily show a nonzero `delivery_pending` count; the aggregate Traffic completion line refreshes its delivery counters and reconciles Repeater Tabs + Proxy WebSocket + Proxy History.
 
 ## Periodic and live traffic lines
 

@@ -92,15 +92,17 @@ Burp does not expose Repeater tabs through the Montoya API, so this path is **be
 
 1. **Editor hooks** — extension request/response editor providers observe Repeater editor bindings as Burp attaches traffic to tabs.
 2. **Context-menu fallback** — a Repeater-only context-menu path for manual capture when hooks alone miss a tab.
-3. **Startup Swing tab walk** — on **Start**, two delayed passes (about 350 ms and 1.6 s later) walk Burp's Repeater UI on the EDT: select the Repeater tool, incrementally visit nested tab panes so each tab's editors bind, then **restore your prior tool and tab selections**. We do not intentionally switch Pretty / Raw / Hex / Render views.
+3. **Startup Swing tab walk** — on **Start**, one pass is scheduled after about 350 ms to visit Repeater request tabs on the EDT and let their editors bind. The exporter then makes a best-effort restoration of your prior Burp tool, request-tab selection, and collapsed or expanded Repeater groups. It does not intentionally switch Pretty / Raw / Hex / Render views.
 
-Each pass owns a restoration stack and checks the active export generation between steps. Stop, unload, cancellation, or a traversal failure prevents later selections and still makes a best-effort restoration of the previously selected Burp tool and Repeater tabs. Because Burp's unload confirmation dialog can outlast a scheduled pass, unload cancellation is best-effort; the extension never treats a stale pass as part of a later run.
+There is **at most one retry**, scheduled about 1.6 seconds after a pass reports an unavailable Repeater root, a recoverable planning or selection problem, or missing editor bindings. After a completed pass, the retry visits only slots whose editors were not observed; tabs with a request but no response already count as observed. A successful first pass does not trigger another walk.
+
+Each pass checks the active export generation between steps and restores UI state when it exits. Stop, unload, or cancellation prevents further capture selections; a restoration failure prevents another pass from making selections. Because Burp's unload confirmation dialog can outlast a scheduled pass, unload cancellation is best-effort; the extension never treats a stale pass as part of a later run.
 
 Captured pairs are cached for the extension session, de-duplicated per run, and exported to the **traffic** index with `tool=Repeater Tabs` when that source is selected. The walker treats only top-level standalone tabs and the child tabs inside Repeater groups as exportable slots; group containers and request/response editor tabs such as Pretty, Raw, Hex, Render, or Hackvertor are not exported as Repeater tabs.
 
 **Dedupe and metadata**
 
-- Per-run **fingerprint** — SHA-256 over request bytes, response bytes, and Burp annotations — prevents exporting the same tab twice across walk passes and editor rebinds.
+- Per-run **fingerprint** — SHA-256 over request bytes, response bytes, and Burp annotations — prevents exporting the same tab twice across a walk retry and editor rebinds.
 - **Startup slot keys** — when Burp exposes a logical tab slot during the walk, two *visible* tabs with identical traffic can still export separately instead of collapsing into one document.
 - **Tab / group labels** — best-effort `burp.repeater.tab_name` and `burp.repeater.tab_group` when readable headers exist; `null` **is preferred over a guessed mismatch** (common with identical concurrent Repeater tabs).
 - **Export scope** — applied before a tab is queued; out-of-scope captures are skipped silently and can be exported later if you widen scope on a subsequent **Start**.
@@ -108,8 +110,8 @@ Captured pairs are cached for the extension session, de-duplicated per run, and 
 **What to expect in the Log panel**
 
 - `[StartupExport] Repeater Tabs:` — startup walk scheduled and session opened.
-- `[SnapshotExport] Repeater Tabs:` - per-pass capture and delivery counts. A `capture complete` line with `delivery_pending=true` means Burp tab discovery has finished while queued destination delivery is still settling. The aggregate Traffic startup completion line refreshes those counters before reporting the final reconciled totals.
-- DEBUG startup-pass lines report Repeater tab **containers**, selection changes, and logical-slot capture counts separately. A container count is traversal structure, not the number of exported tabs.
+- `[StartupExport] Repeater Tabs:` — per-pass capture counts and the final capture/delivery summary. A `capture complete` line with a nonzero `delivery_pending` count means Burp tab discovery has finished while queued destination delivery is still settling. The aggregate Traffic startup completion line refreshes those counters before reporting the final reconciled totals.
+- DEBUG startup-pass lines report Repeater tab **containers**, selection changes, capture counts, and **unobserved slots** separately. A container count is traversal structure, not the number of exported tabs. If editor bindings remain unavailable after the retry, one warning reports the affected slot count; available captures are still exported.
 - TRACE `[RepeaterTabs]` lines — per-tab capture decisions (useful when tab metadata is missing or ambiguous).
 
 Repeater Tabs startup captures do **not** appear in the `[LiveTraffic]` summary on **Stop** — that line is for live tool traffic only.
