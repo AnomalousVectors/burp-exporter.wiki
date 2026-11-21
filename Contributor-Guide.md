@@ -62,7 +62,11 @@ Use the normal `build/libs/burp-exporter-0.0.1.jar`; assembled-JAR tests cover i
 
 The JAR includes `META-INF/burp-exporter/THIRD-PARTY.json`, explanatory `THIRD-PARTY.txt`, the project `LICENSE.txt`, and owner-qualified upstream notices/licenses/POMs. Inventory labels distinguish embedded texts from `POM_ONLY_REVIEW_REQUIRED`; this is attribution evidence, not legal/BApp certification.
 
-CI verification and write-capable publication are separate. Publication verifies the same-run artifact identity, SHA-256 digest, and source commit. Build owns shared Gradle-cache writes; Pages/CodeQL consume that cache read-only. Maintain action pins deliberately. Development tag replacement and Pages publication remain separate release-policy choices.
+CI verification and write-capable publication are separate. Downloads use one rolling `v0.0.1` release and the normal `burp-exporter-0.0.1.jar` filename. Publication verifies the same-run artifact identity, SHA-256 digest, and source commit before updating that existing release; it does not create a separate release or tag for each build.
+
+The new JAR is uploaded under a temporary asset name within the same release and checked again before the final filename swap. The previous download remains available during the build and upload; the final filename swap can briefly interrupt the normal download URL. After the replacement and matching source tag are verified, publication removes its temporary assets, leaving one uploaded JAR. An interrupted publication may retain temporary assets for recovery rather than discard verified download bytes.
+
+Build owns shared Gradle-cache writes; Pages/CodeQL consume that cache read-only. Maintain action pins deliberately. Javadoc's Pages deployment remains separate from JAR publication, while Javadoc generation also gates the release build.
 
 ## Regression and fixture ownership
 
