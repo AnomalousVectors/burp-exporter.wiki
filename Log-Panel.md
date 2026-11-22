@@ -102,6 +102,9 @@ See [Reference — source contract](Reference#live-proxy-capture-and-history-ids
 
 ## Pressure and overflow lines
 
+- `[Traffic] Live request receipt pressure` is a **WARN** for the shared live HTTP pairing limit. It reports cumulative `retained/limit`, `peak`, `reclaimed`, and `rejected` values: the first pressure event immediately, subsequent changes at most once per 30 seconds, and any remaining update at Stop. It is panel-only, not a separate Exporter-index event. Reclaimed receipts no longer admit late responses; rejected requests were not admitted to callback capture. Neither counter is a destination write-failure count. Burp traffic continues without waiting for receipt capacity. See [Stats — Live HTTP Capture](Stats-Panel#live-http-capture).
+- Request-only export preparation/queue failures produce an aggregate orphan-flush error rather than silently stopping future checks. The message identifies failed handling attempts, not proven lost responses or successful destination delivery; a later response can still be captured while its run receipt remains eligible.
+
 - When spill, queue-drop, or retry-capacity pressure occurs, `[TrafficExportQueue]` and `[OpenSearchRetry]` emit throttled **Overflow summary** lines (first event immediately, then cumulative reason keys and queue/spill context about every 30 seconds) instead of one line per document. Under deliberate pressure or outage, expect those summaries — not thousands of per-document warnings.
 - When **Traffic Spill** is **Full**, Log warns that **new live traffic is rejected** so the earliest backlog is preserved (not drop-oldest-on-spill-reject).
 - `[TrafficSpill] Parse failed` means a malformed queued spill record was discarded before delivery. It increments **Traffic Spill → Dropped**; following valid records can continue draining. This is separate from a file-append or database-indexing failure, so check spill drops even when destination failure totals are zero.
@@ -155,7 +158,7 @@ OpenSearch does not, on its own, generate errors users commonly hit during norma
 
 ## Export retries and outage
 
-All index pushes go through [IndexingRetryCoordinator](https://github.com/AnomalousVectors/burp-exporter/blob/master/src/main/java/ai/anomalousvectors/tools/burp/utils/opensearch/IndexingRetryCoordinator.java).
+All index pushes go through [IndexingRetryCoordinator](https://github.com/AnomalousVectors/burp-exporter/blob/master/src/main/java/ai/anomalousvectors/tools/burp/utils/search/IndexingRetryCoordinator.java).
 
 - **Single-doc (traffic, settings, exporter):** One attempt; on failure offer to per-index queue. No blocking on HTTP thread.
 - **Bulk (findings, sitemap):** Up to 3 attempts with exponential backoff; then queue failed items only (from BulkResponse).

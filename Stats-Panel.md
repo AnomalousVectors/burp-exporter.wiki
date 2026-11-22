@@ -17,6 +17,8 @@ While export is **stopped**, the dashboard refreshes on a reduced cadence (one-f
 
 **Smooth** uses denser spline interpolation, rounded joins, and extra Y-axis headroom so short throughput spikes remain fluid without clipping. It changes presentation only; it does not invent extra samples or alter the underlying counters.
 
+Throughput Y axes account for the highest value throughout the visible time window, not only the latest sample. Earlier visible peaks therefore remain within the chart after traffic slows. Tick spacing scales with the range, favoring readable 5-based increments where practical while keeping small rates legible. This applies to Smooth, Simple, and Accessible views.
+
 ## File Counts and Database Counts
 
 | Card | When visible | What it shows |
@@ -48,7 +50,7 @@ Destination-gated visibility (current-run relevance):
 - **Database** sections/rows only when the Database destination is selected.
 - **Both** when both destinations are selected.
 - **Traffic Spill** metrics (Overview **Traffic Spill Status** and the **Traffic Spill** detail group) show when live traffic export is relevant to the active sink(s).
-- **Streaming Recovery** has its own detail group when traffic export is relevant to Files and/or Database; it is not part of Overview.
+- **Live HTTP Capture** and **Streaming Recovery** each have their own detail group when traffic export is relevant to Files and/or Database; they are not part of Overview.
 
 There is no pace control in the UI. Shared AIMD capacity control applies to all search destinations. Larger destination capacity can improve throughput, while client backoff, spill, retry, and resume are designed to preserve progress on constrained deployments.
 
@@ -83,6 +85,23 @@ Stats **Copy** and Stop's `misc_stats` summary use a separate `Streaming Recover
 | `final_unread` | At Stop, tracked rows not successfully refreshed in the bounded final pass, or `not_attempted` when it did not begin. Nonzero can mean response tails are absent. Zero is not proof of stream completion, full discovery, or successful destination delivery. The value is a final-pass result, not an active polling backlog gauge. |
 
 Streaming snapshots appear under **Traffic → Proxy**, including when **Proxy History** is unchecked. Database keeps the latest successfully indexed revision per `meta.capture.id`, while Files append snapshots. **Exported** counts successful creates and replacements, not stored records; **Written** counts successful file appends. For example, two streams with five successfully delivered revisions each can show ten writes per destination but only two database records. An independent live callback record can coexist with a recovered stream. For Files, choose the largest `meta.capture.revision` per capture when you need its latest observation. Zero write failures does not guarantee complete streaming coverage when retention, resource limits, Stop, or the five-minute cutoff prevented later observations. See [Reference](Reference#streaming-observations-and-coverage).
+
+### Live HTTP Capture
+
+This separate Misc Stats group appears when traffic export is relevant to Files and/or Database. It describes request/response pairing state, not destination delivery or streaming polling.
+
+| Row | Meaning |
+| --- | ------- |
+| **Request Receipts / Limit** | Current payload-free request receipts against the shared **100,000-entry** limit for native Proxy and other live HTTP tools. A receipt lets a later response remain eligible in the same run, including after a request-only document was published. |
+| **Peak Request Receipts** | Highest simultaneous receipt count in this run. |
+| **Reclaimed Request Receipts** | Old receipts removed only when capacity was needed, after at least two minutes and completed request-only handling. Responses arriving after reclamation cannot be admitted through that callback pair. Reclamation is lost eligibility, not proof that a response subsequently arrived or that a destination write failed. |
+| **Request Receipt Rejections** | New request admissions refused when the limit was full and no eligible receipt could be reclaimed. Rejection happens before request-body preparation; the exporter does not wait for capacity or hold traffic until a slot is available. |
+
+Retained receipts have no blanket age expiry. A healthy high-rate scan can continuously consume its receipts as responses arrive without entering a special rate-based mode. Under sustained missing-response traffic, occupancy pressure rather than requests per second determines reclamation or rejection. The count limit does not bound pending request bodies, traffic queues, or the extension's total heap usage.
+
+Stop clears retained receipts while preserving the run's peak and pressure totals for review. A new run resets those totals. **Copy** output and Stop's `misc_stats` summary include the same group; periodic Exporter `stats_snapshot` documents do not include it. Request-only payloads awaiting response or timeout remain a separate **Pending Orphans** measure.
+
+Pressure produces aggregate [Log notices](Log-Panel#pressure-and-overflow-lines), not one warning per request. Review these counters alongside file/database delivery results; zero write failures does not mean every request was admitted for capture.
 
 ### Database Session
 

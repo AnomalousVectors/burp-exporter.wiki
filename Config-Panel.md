@@ -84,7 +84,7 @@ This recovery path applies to **streaming live Proxy HTTP responses** only. It d
 
 ### Repeater Tabs (best-effort startup snapshot)
 
-**Repeater Tabs** is off by default so enabling it is an intentional choice. After start, Burp may appear frozen or unresponsive while the walk runs; more Repeater tabs usually means a longer freeze (commonly about 10-30 seconds; large tab sets can take longer). Expand **Traffic** and select **Repeater Tabs** when you want that historic snapshot.
+**Repeater Tabs** is off by default so enabling it is an intentional choice. On Start, the extension temporarily controls Burp's UI to walk Repeater tabs and capture their contents. More tabs generally mean a longer walk; allow it to finish before using those controls. Expand **Traffic** and select **Repeater Tabs** when you want that historic snapshot.
 
 **Repeater Tabs** is not the same as **Repeater**. It captures a **one-time snapshot** of the Repeater tabs you have open when you press **Start** - not live traffic. Live sends after export starts are represented when **Repeater** is also enabled under Traffic.
 
@@ -188,6 +188,8 @@ Indexes are created on **Start** with **fixed, bundled mappings** (not user-edit
 - **Exporter:** log levels, **Stats**, **Config** (`Stats` interval defaults to 30s).
 
 **Orphaned requests (traffic):** Eligible requests from selected live HTTP tools with no response after approximately **120s** export as request-only documents (`response.status.code == 0`, `response.status.description == "No response"`). Pending requests are checked every **30s**, so this is not an exact export deadline.
+
+Request-only publication does not normally end late-response capture. The extension retains a small, payload-free receipt so a later response can still export its full pair in the same run. Receipts share a **100,000-entry limit** across live Proxy and the other live HTTP tools. Only capacity pressure can reclaim an old receipt, after at least two minutes and after its request-only handling finishes. If none can be reclaimed, new callback capture is rejected without waiting for capacity. This does not pause Burp traffic or change the five-minute streaming observation window. Review [Stats — Live HTTP Capture](Stats-Panel#live-http-capture) for occupancy and pressure totals, and [Reference — late responses](Reference#delivery-lifecycle-and-validation) for the limits.
 
 Schema source for contributors: [search/mappings](https://github.com/AnomalousVectors/burp-exporter/tree/master/src/main/resources/search/mappings).
 
@@ -340,6 +342,7 @@ OpenSearch, Amazon OpenSearch, and Elasticsearch each show only the credential f
 - Sensitive fields (password, API key, bearer token, client-key passphrase) include an inline eye toggle and stay session-only.
 - Credential values are opaque: leading/trailing whitespace and punctuation are preserved exactly rather than normalized. Empty required values still mean "not configured."
 - Imported pinned certificates and client certificate/private-key files are limited to **10 MiB per file**, which is comfortably above normal certificate and key sizes while bounding accidental or hostile input. Imported bytes stay in session memory and temporary parse artifacts are removed.
+- Pinned server certificates are read and validated in the background so the Config panel remains responsive. Within each destination, the latest pin selection takes precedence; a failed import leaves its previously accepted pin in place. Unloading the extension or replacing the configuration prevents an older, still-running pin import from applying afterward. Importing a pin does not select a different authentication or TLS mode.
 - Default Amazon auth is **IAM SigV4 — Profile** (dropdown order: Profile, Static, Basic, None).
 
 The database clients own their transports, connection pools, destination authentication, and TLS/mTLS settings; they do not inherit Burp's upstream proxy or TLS configuration. AWS Profile authentication can also contact AWS credential services or use profile-defined credential sources. Static SigV4 signing itself does not transmit the exported payload to a credential service.
