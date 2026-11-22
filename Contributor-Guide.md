@@ -52,7 +52,7 @@ On Windows (PowerShell):
 curl.exe -sk -u "<user>:<password>" "https://opensearch.url:9200/_cat/indices?v"; if ($LASTEXITCODE -eq 0) { .\gradlew.bat clean build "-POPENSEARCH_USER=<user>" "-POPENSEARCH_PASSWORD=<password>" }; if ($LASTEXITCODE -eq 0) { curl.exe -sk -u "<user>:<password>" "https://opensearch.url:9200/_cat/indices?v" }
 ```
 
-The test setup uses `https://opensearch.url:9200`; map that name to a local test cluster if you use one. The suite's cleanup targets **`tool-burp*`**. Use a disposable test cluster: current exporter indexes can be deleted at setup and teardown. Root-owned final cleanup does not depend on class order. A green full build leaves no matching indexes; unrelated/legacy indexes remain outside cleanup. Use `_count` for logical document totals; `_cat/indices` includes nested Lucene documents. Gradle `-P` credentials are forwarded into the test JVM; omitting them can leave live tests skipped. Credential-free CI artifacts are CI/unit-verified, not fully integration-verified. The [OpenSearch wiki](https://github.com/AnomalousVectors/opensearch/wiki) covers a local destination stack.
+The test setup uses `https://opensearch.url:9200`; map that name to a local test cluster when one is used. The suite's cleanup targets **`tool-burp*`**. Use a disposable test cluster: current exporter indexes can be deleted at setup and teardown. Root-owned final cleanup does not depend on class order. A green full build leaves no matching indexes; unrelated/legacy indexes remain outside cleanup. Use `_count` for logical document totals; `_cat/indices` includes nested Lucene documents. Gradle `-P` credentials are forwarded into the test JVM; omitting them can leave live tests skipped. Credential-free CI artifacts are CI/unit-verified, not fully integration-verified. The [OpenSearch wiki](https://github.com/AnomalousVectors/opensearch/wiki) covers a local destination stack.
 
 For UI changes, loading the built JAR in Burp provides a quick visual check. The repository [Contributing guide](https://github.com/AnomalousVectors/burp-exporter/blob/master/.github/CONTRIBUTING.md#testing) has the fuller testing guidance, including temporary-file and reproduction-step conventions.
 
@@ -100,19 +100,19 @@ The code and Javadocs are the current source for implementation detail. These su
 
 Dependency and plugin versions live in the Gradle version catalog, `gradle/libs.versions.toml`. Catalog entries and their lock/verification effects stay updated together rather than scattering ad hoc version strings through source or build logic.
 
-## Adaptive batch size (implementation)
+## Adaptive batch size
 
 [BatchSizeController](https://github.com/AnomalousVectors/burp-exporter/blob/master/src/main/java/ai/anomalousvectors/tools/burp/utils/search/BatchSizeController.java) provides one shared document-count target for bulk work. Successful bulks let the target grow; failures and capacity pressure reduce it. Payload builders still apply their byte limits, so document count is only one part of request sizing.
 
 Traffic, periodic reporters, snapshots, and retry drains use this feedback alongside their own pacing and byte-aware limits. Stats and Exporter-index snapshots expose the resulting state for troubleshooting.
 
-## Export orchestration (implementation)
+## Export orchestration
 
 **Start** schedules the selected reporters, snapshots, and live traffic paths after preflight. Snapshot preparation uses bounded chunks and shared pacing; live traffic uses a queue and one drain worker. File and database work for the same prepared batch can run together, while retry recovery is database-only.
 
-Source completion is reported through `[SnapshotExport]` and `[StartupExport]` lines. The [Log Panel](Log-Panel#run-checklist-startup-and-snapshot-lines) and [Stats Panel](Stats-Panel) describe how those results appear to users.
+Source completion is reported through `[SnapshotExport]` and `[StartupExport]` lines. The [Log Panel](Log-Panel#run-checklist) and [Stats Panel](Stats-Panel) describe how those results appear to users.
 
-## Traffic export path (offload and batching)
+## Traffic export path
 
 Native Proxy handlers and general HTTP handlers for other tools build an in-scope traffic document and offer it to a bounded queue rather than making a database call on Burp's HTTP thread. A dedicated worker drains that queue into time- and byte-bounded NDJSON batches for the standard Bulk API, not the Streaming Bulk API. Each request body is materialized before signing and sending; this is batch chunking, not HTTP chunked transfer. Source-document construction still runs during callback capture and has a cost, especially for large bodies.
 

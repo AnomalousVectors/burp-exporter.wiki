@@ -6,7 +6,7 @@ The Burp **Extensions → Output** console stays quiet for routine export work; 
 
 ## Log panel UI
 
-Scrollable log with **level** filter (includes **TRACE**), **search**, and toolbar controls for **Copy**, **Pause autoscroll**, and **Clear**. The context menu can copy the selection, current line, or all retained entries. There is no log-save command; use **Copy all** when you need to preserve the panel contents. Pause autoscroll and incremental rendering keep the tab responsive under load.
+Scrollable log with **level** filter (includes **TRACE**), **search**, and toolbar controls for **Copy**, **Pause autoscroll**, and **Clear**. The context menu can copy the selection, current line, or all retained entries. There is no log-save command; **Copy all** preserves the panel contents outside the session. Pause autoscroll and incremental rendering keep the tab responsive under load.
 
 The visible model retains at most **5,000 entries**. Replay and live listener delivery preserve committed order under concurrent producers; re-entrant listener logs join that stream. Delivery is time-sliced onto Swing's event thread so sustained logging does not monopolize the UI. **Clear** fences already queued UI delivery so pre-clear lines cannot reappear; it does not erase independently exported log events from Files or the database Exporter index. The Log panel and Exporter output are separate destinations with separate purposes.
 
@@ -27,7 +27,7 @@ The visible model retains at most **5,000 entries**. Replay and live listener de
 - Empty abandoned temporary-directory/zero-byte cleanup is DEBUG housekeeping. INFO reports discarded artifact contents; actual cleanup failures remain WARN. Empty-tree cleanup alone does not mean traffic evidence was lost.
 - During large snapshots, [EdtMonitor](https://github.com/AnomalousVectors/burp-exporter/blob/master/src/main/java/ai/anomalousvectors/tools/burp/utils/concurrent/EdtMonitor.java) may log EDT stack traces here if the tick budget is missed (panel-only; not indexed to OpenSearch).
 - After `[Export] Stopped.` or force-stop, run-scoped Log-panel output stays silent until the next **Start**; late transport completions cannot resume the finished run's accounting.
-- **Stop** and a later **Start** preserve the visible session log. Use **Clear** when you intentionally want an empty panel. Extension unload/reload or Burp restart creates a fresh extension session and does not restore the previous panel contents.
+- **Stop** and a later **Start** preserve the visible session log. **Clear** empties the panel; Stop/Start alone retain the session log. Extension unload/reload or Burp restart creates a fresh extension session and does not restore the previous panel contents.
 
 ## Run health
 
@@ -54,11 +54,11 @@ an error and leaves that artifact **Integrity: Failed**; healthy artifacts finis
 
 Stop logs `file_counts` and `misc_stats` session summaries but does not call database `_refresh` or `_count`. A second Stop force-aborts remaining retry, final-stats, file-validation, and connection-close waits.
 
-## Run checklist (startup and snapshot lines)
+## Run checklist
 
-On **Start**, major export paths log completion totals you can use as a run checklist:
+On **Start**, major export paths log completion totals for a run checklist:
 
-| When | Log shape (examples) | What it tells you |
+| When | Log shape (examples) | Meaning |
 | ---- | -------------------- | ----------------- |
 | Traffic startup backlog finishes | `[StartupExport] Traffic: startup backlog complete` | Aggregate startup traffic docs across Repeater Tabs, Proxy WebSocket history, and Proxy History, with per-source counts and file/OpenSearch failure totals |
 | Adaptive startup slice completes | `[StartupExport] <source>: slice lane=... range=... count=... bytes=... elapsedMs=... nextTarget=... reason=...` | Findings, Sitemap, Proxy History, and Proxy WebSocket each start at **50** items, target about **15 s** per completed slice, and adapt independently within **1-250** items from per-lane prepared-byte and throughput history before yielding to the next lane |
@@ -81,7 +81,7 @@ Findings startup summaries also reconcile **seen vs exported** issue counts, inc
 
 Ordinary live Proxy uses native Proxy callbacks with no callback-side History lookup; other live HTTP tools use general HTTP callbacks. Streaming recovery separately reads new retained History rows on a cost-paced background worker. Notes stay strictly read-only in all paths.
 
-Use Traffic's Proxy Counts, shared queue/spill/retry state, delivery failures and Stop summaries to assess export. Callback observations omit History IDs; explicit **Proxy History** snapshots and independent History-backed stream observations retain their own real row IDs.
+Traffic's Proxy Counts, shared queue/spill/retry state, delivery failures, and Stop summaries show export progress. Callback observations omit History IDs; explicit **Proxy History** snapshots and independent History-backed stream observations retain their own real row IDs.
 
 `[StreamingRecovery]` lines report observation coverage separately from destination delivery:
 
@@ -134,7 +134,7 @@ When the database destination is **Amazon OpenSearch**, these Log-panel lines ar
 
 A long gap on the Stats throughput chart during remote Database export is usually **flush-slot waits** or a shared cooldown — not a quiet retry poll, and not an automatic export stop. Shared AIMD applies across OpenSearch / Amazon OpenSearch / Elasticsearch. Mild capacity may log `scope=index`; hard `429`/`502`/`503`/`504` remains `scope=cluster`. Soft-outage drain keeps a normal cadence while the retry queue is non-empty. Exporter log/stats success alone does **not** clear Soft Outage / shared AIMD. Stop-path cooldown waits are capped at **2 s**; graceful Stop aims for ~**20 s** wall-clock, with undrained retries reported as **Permanent Drops**. Classic Amazon bulks are bounded: **15 s** connect, **30 s** connection-request (pool lease), **2 min** response. Misc Stats gauges: [Stats - Database Capacity](Stats-Panel#database-capacity).
 
-## Indexing failures (ingestion)
+## Indexing failures
 
 **ERROR** lines and `[PERMANENT]` drops mean OpenSearch rejected or dropped documents. Cross-panel validation and OpenSearch queries: [Reference — Data Integrity](Reference#data-integrity).
 
@@ -152,7 +152,7 @@ DEBUG `[ParameterIntegrity]` lines usually mean raw evidence was preserved. **Ho
 
 ### Ingestion error catalog
 
-OpenSearch does not, on its own, generate errors users commonly hit during normal use. Parsing/storage limits (Lucene immense term, nested document limit, Jackson string limit) surface in the **Log panel** at ingestion time, or in **Dashboards/Kibana** at view time — search by the message you actually see.
+OpenSearch does not, on its own, generate errors users commonly hit during normal use. Parsing/storage limits (Lucene immense term, nested document limit, Jackson string limit) surface in the **Log panel** at ingestion time, or in **Dashboards/Kibana** at view time — search by the visible message.
 
 **OpenSearch Dashboards / Kibana:** Discover can fail on very large nested bodies (especially **findings** with many evidence pairs). Not an export failure — writes and `_doc` fetches still work. See [Dashboards — Known limits](https://github.com/AnomalousVectors/opensearch/wiki/OpenSearch-Dashboards).
 
@@ -172,8 +172,8 @@ All index pushes go through [IndexingRetryCoordinator](https://github.com/Anomal
     - **Shared AIMD (all search destinations)** - Every adaptive destination starts near **1 MiB** with one snapshot flush in flight. Healthy completed bulks can grow toward **5 MiB** and **1 / 2 / 3** in-flight snapshot flushes; hard pressure floors the budget near **512 KiB** and serializes flushes. Cooldown waits ≥ 1 s log INFO (`Waiting N ms for shared bulk rate-limit cooldown...`). Stop-path cooldown waits are capped at **2 s**. Capacity-symptom WARNs on Amazon include a CloudWatch verify hint. Line catalog: [Amazon OpenSearch signals](#amazon-opensearch-signals).
 - **Bounded queue:** Retry admission uses shared and per-index byte budgets derived from heap headroom, plus a **50,000-document per-index** safety rail. When a limit is reached, earlier queued work is retained and new work is rejected with drop counters. Queued age supports monitoring and drain ordering; it does not cause automatic expiry.
 - **Overflow summaries:** Throttled panel lines — [Pressure and overflow](#pressure-and-overflow-lines).
-- **Drain thread:** Daemon every 5s (or 30s in outage); batch size is **adaptive** ([Contributor Guide - Adaptive batch size](Contributor-Guide#adaptive-batch-size-implementation)); on success updates ExportStats.
+- **Drain thread:** Daemon every 5s (or 30s in outage); batch size is **adaptive** ([Contributor Guide - Adaptive batch size](Contributor-Guide#adaptive-batch-size)); on success updates ExportStats.
 - **Classic outage (unreachable):** When health probes see the destination as unreachable (not soft capacity pressure), docs still queue; log once then throttle probes; clear when reachable and the queue drains. Soft outage vs AUTH classification is under **Capacity pressure** above - AUTH pauses for automatic recovery; capacity gateway timeouts use shared pacing.
 **Start flow:** On Start, upstream OpenSearch, Elasticsearch, and Amazon OpenSearch run a preflight connection test, create selected indexes explicitly before any documents are pushed, then use shared bulk HTTP paths for indexing. Existing indexes are accepted when their deployment-relevant shard, replica-allocation, refresh settings, and required mapping fields match the bundled definition; extra dynamic mapping fields are allowed. A confirmed mismatch prevents Database from starting without modifying or deleting the index. When a least-privilege principal receives HTTP 401/403 specifically on the optional `_settings` read, Log warns that compatibility was not verified and Start continues. Amazon OpenSearch IAM requests are SigV4-signed with `es` for hosted/domain endpoints and `aoss` for serverless/collection endpoints. This keeps mappings stable before export begins. OpenSearch Dashboards or Kibana Discover may still hit highlighting limits on very large body fields. If database preflight, index creation, or a completed compatibility validation fails, an already initialized Files destination can continue alone. The UI returns to **Stopped** when no usable destination remains.
 
-**Body-field mapping parse errors:** The index may have been created under an older extension version. Recreating the affected index on the next **Start** applies the current bundled mappings. Body shape (`body.b64`, optional `body.decoded_b64`, `body.content_encoding.*`, and optional `body.text`): [Config Panel - Body Content-Encoding](Config-Panel#body-content-encoding-decompression-llm-oriented-export).
+**Body-field mapping parse errors:** The index may have been created under an older extension version. Recreating the affected index on the next **Start** applies the current bundled mappings. Body shape (`body.b64`, optional `body.decoded_b64`, `body.content_encoding.*`, and optional `body.text`): [Config Panel - Body Content-Encoding](Config-Panel#body-content-encoding-decompression).

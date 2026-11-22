@@ -1,6 +1,6 @@
 The **Config** tab selects what to export, where it goes, and starts or stops the run.
 
-**First run?** Follow [Home — Quick Start](Home#quick-start). **Hover** labels, auth fields, and Index Fields trees for control detail. Sections below mirror the Burp UI when you need more than tooltips.
+**First run?** Follow [Home — Quick Start](Home#quick-start). **Hover** labels, auth fields, and Index Fields trees for control detail. Sections below mirror the Burp UI when tooltips are not enough.
 
 ![Config tab overview](images/config-panel.png)
 
@@ -8,8 +8,8 @@ The **Config** tab selects what to export, where it goes, and starts or stops th
 
 Config-tab steps Home does not cover:
 
-1. **Cluster** — Local stack: [OpenSearch wiki — Home](https://github.com/AnomalousVectors/opensearch/wiki). Skip if you already have a reachable endpoint.
-2. **Confirm in Log and Stats** — [Log Panel — Run checklist](Log-Panel#run-checklist-startup-and-snapshot-lines); [Stats Panel](Stats-Panel) **Exported** counts and **Failures** vs **Recovered Failures**. For non-local Database endpoints, also follow [Monitoring remote database exports](#monitoring-remote-database-exports).
+1. **Cluster** — Local stack: [OpenSearch wiki — Home](https://github.com/AnomalousVectors/opensearch/wiki). Skip when a reachable endpoint already exists.
+2. **Confirm in Log and Stats** — [Log Panel — Run checklist](Log-Panel#run-checklist); [Stats Panel](Stats-Panel) **Exported** counts and **Failures** vs **Recovered Failures**. For non-local Database endpoints, also follow [Monitoring remote database exports](#monitoring-remote-database-exports).
 3. **Validate in OpenSearch** — [OpenSearch — Working with indexed data](https://github.com/AnomalousVectors/opensearch/wiki/OpenSearch); [OpenSearch Dashboards](https://github.com/AnomalousVectors/opensearch/wiki/OpenSearch-Dashboards) (`meta.indexed_at`; default `tool-burp-`*).
 
 
@@ -78,61 +78,51 @@ Discovery and response refreshes share one worker, with slower polling as reques
 
 #### Snapshot size and capture scope
 
-Snapshots contain the **full currently selected request/response content**, not just new bytes. Database replacement avoids retaining a separate searchable document for each revision, but repeated writes still use bandwidth and indexing work; Files continue to grow with appended snapshots. Video response payloads are always omitted. The candidate cap does not bound body size. Previously indexed separate revisions for the same stream remain until you manage them; Start does not consolidate them. See [Reference — streaming observations](Reference#streaming-observations-and-coverage) for snapshot selection, byte costs, and capture limits.
+Snapshots contain the **full currently selected request/response content**, not just new bytes. Database replacement avoids retaining a separate searchable document for each revision, but repeated writes still use bandwidth and indexing work; Files continue to grow with appended snapshots. Video response payloads are always omitted. The candidate cap does not bound body size. Earlier indexed separate revisions for the same stream remain as independent documents until deleted or reindexed; Start does not consolidate them. See [Reference — streaming observations](Reference#streaming-observations-and-coverage) for snapshot selection, byte costs, and capture limits.
 
 This recovery path applies to **streaming live Proxy HTTP responses** only. It does not add streaming recovery to Repeater, Intruder, Scanner, or the other live HTTP tools. Existing WebSocket capture is a separate message-oriented path, not this History-body polling mechanism. Streaming recovery does not interpret application events, reconstruct media playback, or establish completion from an application-specific terminal message.
 
-### Repeater Tabs (best-effort startup snapshot)
+### Repeater Tabs
 
-**Repeater Tabs** is off by default so enabling it is an intentional choice. On Start, the extension temporarily controls Burp's UI to walk Repeater tabs and capture their contents. More tabs generally mean a longer walk; allow it to finish before using those controls. Expand **Traffic** and select **Repeater Tabs** when you want that historic snapshot.
+**Repeater Tabs** and **Repeater** are different Traffic sources:
 
-**Repeater Tabs** is not the same as **Repeater**. It captures a **one-time snapshot** of the Repeater tabs you have open when you press **Start** - not live traffic. Live sends after export starts are represented when **Repeater** is also enabled under Traffic.
+| Source | Role |
+| ------ | ---- |
+| **Repeater Tabs** | One-time snapshot of open Repeater tabs at **Start** (historic tab contents). Off by default. |
+| **Repeater** | Live traffic sent from Repeater while export runs. |
 
-Burp does not expose Repeater tabs through the Montoya API, so this path is **best-effort** by design. The exporter combines three capture mechanisms:
+Burp does not expose Repeater tabs through the Montoya API, so Repeater Tabs capture is **best-effort**. On Start, the extension temporarily controls Burp's UI to walk request tabs and capture their contents, then restores the prior tool, selected tab, and collapsed or expanded groups on a best-effort basis. Walk duration grows with tab count; Burp UI interaction during the walk can be unreliable until it finishes. The in-app Repeater Tabs notice covers the same startup expectation. Walk and retry mechanics: [Contributor Guide — Implementation map](Contributor-Guide#implementation-map).
 
-1. **Editor hooks** — extension request/response editor providers observe Repeater editor bindings as Burp attaches traffic to tabs.
-2. **Context-menu fallback** — a Repeater-only context-menu path for manual capture when hooks alone miss a tab.
-3. **Startup Swing tab walk** — on **Start**, one pass is scheduled after about 350 ms to visit Repeater request tabs on the EDT and let their editors bind. The exporter then makes a best-effort restoration of your prior Burp tool, request-tab selection, and collapsed or expanded Repeater groups. It does not intentionally switch Pretty / Raw / Hex / Render views.
-
-There is **at most one retry**, scheduled about 1.6 seconds after a pass reports an unavailable Repeater root, a recoverable planning or selection problem, or missing editor bindings. After a completed pass, the retry visits only slots whose editors were not observed; tabs with a request but no response already count as observed. A successful first pass does not trigger another walk.
-
-Each pass checks the active export generation between steps and restores UI state when it exits. Stop, unload, or cancellation prevents further capture selections; a restoration failure prevents another pass from making selections. Because Burp's unload confirmation dialog can outlast a scheduled pass, unload cancellation is best-effort; the extension never treats a stale pass as part of a later run.
-
-Captured pairs are cached for the extension session, de-duplicated per run, and exported to the **traffic** index with `tool=Repeater Tabs` when that source is selected. The walker treats only top-level standalone tabs and the child tabs inside Repeater groups as exportable slots; group containers and request/response editor tabs such as Pretty, Raw, Hex, Render, or Hackvertor are not exported as Repeater tabs.
+Exported pairs go to the traffic index with `tool=Repeater Tabs`. Exportable slots are top-level standalone tabs and child tabs inside Repeater groups; group containers and editor sub-tabs (Pretty, Raw, Hex, Render, Hackvertor, and similar) are not exported as Repeater tabs.
 
 **Dedupe and metadata**
 
 - Per-run **fingerprint** — SHA-256 over request bytes, response bytes, and Burp annotations — prevents exporting the same tab twice across a walk retry and editor rebinds.
 - **Startup slot keys** — when Burp exposes a logical tab slot during the walk, two *visible* tabs with identical traffic can still export separately instead of collapsing into one document.
-- **Tab / group labels** — best-effort `burp.repeater.tab_name` and `burp.repeater.tab_group` when readable headers exist; `null` **is preferred over a guessed mismatch** (common with identical concurrent Repeater tabs).
-- **Export scope** — applied before a tab is queued; out-of-scope captures are skipped silently and can be exported later if you widen scope on a subsequent **Start**.
+- **Tab / group labels** — best-effort `burp.repeater.tab_name` and `burp.repeater.tab_group` when readable headers exist; `null` is preferred over a guessed mismatch (common with identical concurrent Repeater tabs).
+- **Export scope** — applied before queue admission; out-of-scope captures are skipped silently. A later **Start** with a wider export scope can include them.
 
-**What to expect in the Log panel**
+**Log signals**
 
-- `[StartupExport] Repeater Tabs:` — startup walk scheduled and session opened.
-- `[StartupExport] Repeater Tabs:` — per-pass capture counts and the final capture/delivery summary. A `capture complete` line with a nonzero `delivery_pending` count means Burp tab discovery has finished while queued destination delivery is still settling. The aggregate Traffic startup completion line refreshes those counters before reporting the final reconciled totals.
-- DEBUG startup-pass lines report Repeater tab **containers**, selection changes, capture counts, and **unobserved slots** separately. A container count is traversal structure, not the number of exported tabs. If editor bindings remain unavailable after the retry, one warning reports the affected slot count; available captures are still exported.
-- TRACE `[RepeaterTabs]` lines — per-tab capture decisions (useful when tab metadata is missing or ambiguous).
-
-Repeater Tabs startup captures do **not** appear in the `[LiveTraffic]` summary on **Stop** — that line is for live tool traffic only.
+- `[StartupExport] Repeater Tabs:` — session open, per-pass capture counts, and capture/delivery summary. A nonzero `delivery_pending` count means tab discovery finished while destination delivery is still settling; the aggregate Traffic startup completion line refreshes those counters.
+- DEBUG pass lines report containers, selection changes, capture counts, and unobserved slots. Container counts are traversal structure, not exported-tab counts. After an unsuccessful retry, one WARN reports remaining unobserved slots; available captures still export.
+- TRACE `[RepeaterTabs]` — per-tab capture decisions when tab metadata is missing or ambiguous.
+- Repeater Tabs startup captures do not appear in the `[LiveTraffic]` Stop summary (live tools only).
 
 ### Repeater metadata troubleshooting
 
-Repeater trace fields:
+Repeater TRACE fields:
 
-- `startupSession` ties one Repeater Tabs startup walk together across its scheduling, per-tab observations, and pass summaries. It helps separate one Start cycle from another in long logs.
-- `metadataSource` explains which signal won:
-— Repeater Tabs: `startup_slot` means a logical startup tab slot was available, so identical traffic in two visible tabs can still export twice; `startup_fingerprint` means dedupe/capture used only the request+response+annotation fingerprint.
-— Live Repeater: `request_identity`, `request_hash`, and `exchange_hash` are tracker-based signals; `ui_fallback` means the tracker had no confident match and the current UI selection was consulted; `request_stage_reuse` means response-stage export reused earlier confident request-stage metadata; `ambiguous_null` means Burp exposed multiple plausible recent matches and the exporter intentionally left tab/group fields empty instead of guessing.
-- The Stats panel "Repeater Metadata Sources" row and exporter `stats_snapshot` docs summarize those live `metadataSource` counts in aggregate. They are useful when a user run is too sensitive to reproduce but the trace vocabulary still shows which correlation path dominated.
-- `captureKey` / `fingerprint` — see [Repeater Tabs](#repeater-tabs-best-effort-startup-snapshot) (slot vs fingerprint dedupe). TRACE may also show `capturePath` (`request_editor`, `response_editor`, `context_menu`).
-- Startup summary lines may also include `alreadyCapturedSlotHighlights`. That is the coalesced roll-up for repeated duplicate-slot observations when a large Repeater set would otherwise spam the same trace line over and over. The detailed per-observation trace is still emitted for the first few repeats per slot/path.
-- Concurrent live gaps are expected when Burp exposes neither a stable request object identity nor a unique request/exchange byte pattern. In that case, Swing inspection is only a best-effort current-selection view, so the exporter intentionally prefers `ambiguous_null` over reusing whichever tab happened to be focused later.
-- Trace logs identify the signal that supplied tab/group labels, whether the exporter reused earlier confident metadata, and whether null metadata reflects an ambiguous live request.
+- `startupSession` ties one Repeater Tabs startup walk together across scheduling, per-tab observations, and pass summaries, separating one Start cycle from another in long logs.
+- `metadataSource` identifies which signal supplied tab/group labels:
+    - Repeater Tabs: `startup_slot` means a logical startup tab slot was available, so identical traffic in two visible tabs can still export twice; `startup_fingerprint` means dedupe/capture used only the request+response+annotation fingerprint.
+    - Live Repeater: `request_identity`, `request_hash`, and `exchange_hash` are tracker-based signals; `ui_fallback` means the tracker had no confident match and the current UI selection was consulted; `request_stage_reuse` means response-stage export reused earlier confident request-stage metadata; `ambiguous_null` means Burp exposed multiple plausible recent matches and the exporter left tab/group fields empty instead of guessing.
+- The Stats **Repeater Metadata Sources** row and exporter `stats_snapshot` documents summarize live `metadataSource` counts in aggregate when a run cannot be reproduced but the TRACE vocabulary still shows which path dominated.
+- `captureKey` / `fingerprint` — slot vs fingerprint dedupe for Repeater Tabs (above). TRACE may also show `capturePath` (`request_editor`, `response_editor`, `context_menu`).
+- Startup summary lines may include `alreadyCapturedSlotHighlights`, a coalesced roll-up for repeated duplicate-slot observations that would otherwise spam the same TRACE line. The detailed per-observation TRACE still emits for the first few repeats per slot/path.
+- Concurrent live gaps are expected when Burp exposes neither a stable request object identity nor a unique request/exchange byte pattern. Swing inspection is only a best-effort current-selection view, so the exporter prefers `ambiguous_null` over reusing whichever tab happened to be focused later.
 
-
-
-### WebSocket export paths (at a glance)
+### WebSocket export paths
 
 
 | Path                          | Source selection                     | Delivery                                 |
@@ -146,13 +136,13 @@ Historic Proxy WebSocket rows are exported only when **Proxy History** is select
 
 ## Export Scope
 
-Second card: **Burp Suite's**, **Custom** (up to 100 host or regex rows), or **All**. The custom grid supports plain strings and regex (toggle per row, live validation). Scope applies together with your source and destination picks from **Start** onward.
+Second card: **Burp Suite's**, **Custom** (up to 100 host or regex rows), or **All**. The custom grid supports plain strings and regex (toggle per row, live validation). Scope applies together with the selected sources and destinations from **Start** onward.
 
 ## Index Fields
 
-**Index Base Name** plus per-index field trees (Settings, Sitemap, Findings, Traffic, Exporter). Hover the base-name field and every section/leaf for suffixes, date variables, tri-state groups, and field paths. Resolved names are fixed for the run from **Start** until **Stop**. Default is `tool-burp` (blank also falls back to `tool-burp`), so traffic lands in `tool-burp-traffic`; examples below use `INDEX_BASE_NAME` as the placeholder for your run's resolved base.
+**Index Base Name** plus per-index field trees (Settings, Sitemap, Findings, Traffic, Exporter). Hover the base-name field and every section/leaf for suffixes, date variables, tri-state groups, and field paths. Resolved names are fixed for the run from **Start** until **Stop**. Default is `tool-burp` (blank also falls back to `tool-burp`), so traffic lands in `tool-burp-traffic`; examples below use `INDEX_BASE_NAME` as the placeholder for the run's resolved base.
 
-### Body Content-Encoding decompression (LLM-oriented export)
+### Body Content-Encoding decompression
 
 **User-facing feature** on traffic, sitemap, and findings HTTP shapes. Hover **Fields** tooltips on `body.b64`, `body.decoded_b64`, `body.content_encoding.*`, and `body.text` for control detail.
 
@@ -230,8 +220,8 @@ Exporter log/stats single-document pushes do **not** clear Soft Outage or shared
 
 Wait until:
 
-- Startup/snapshot backlog lines in the Log show complete for the sources you care about, **and**
-- **Failures** has caught up with **Recovered Failures** (outstanding near zero aside from Permanent Drops / Retry Drops you already understand).
+- Startup/snapshot backlog lines in the Log show complete for the selected sources, **and**
+- **Failures** has caught up with **Recovered Failures** (outstanding near zero aside from known Permanent Drops / Retry Drops).
 
 On large remote runs this is often **much longer than five minutes**. A short quiet stretch - or Failures ahead of Recovered for a few minutes - commonly reflects the backlog and retry drain catching up.
 
@@ -380,7 +370,7 @@ For Elasticsearch Test Connection, these trust modes apply across Basic, API key
 
 Bottom card: **Import** / **Export** configuration, **Start** / **Stop**, status text, and the run indicator. Hover **Start** and **Stop** for graceful shutdown, force-stop on a second click, spill behaviour, and mid-run destination disable.
 
-### Configuration import and export (JSON)
+### Configuration import and export
 
 Hand-edited JSON may contain unrecognized keys. Import **warns and continues** for most unknowns (yellow Control status + Log `[Config]` skips). Clean imports confirm in status and Log. Tables below are the full rules.
 
@@ -392,7 +382,7 @@ Hand-edited JSON may contain unrecognized keys. Import **warns and continues** f
 
 
 
-#### Import hard failures (aborted)
+#### Import hard failures
 
 Import is bounded to **10 MiB** of valid UTF-8, **64** JSON nesting levels, **65,536 characters** per JSON string, and **100 custom-scope entries**. A limit violation rejects the complete import without applying partial state; the UI uses the same custom-scope count limit.
 
@@ -410,7 +400,7 @@ Import stops and the Config status shows an error when any of these apply:
 
 Error messages name the expected nested shape (`sinks.files`, `sinks.database`, `sinks.database.openSearch.*`, `sinks.files.limits.*`).
 
-#### Import warn-and-continue (succeeds, lists skips)
+#### Import warn-and-continue
 
 Import applies recognized settings and lists skipped items when any of these apply:
 
@@ -434,7 +424,7 @@ Import applies recognized settings and lists skipped items when any of these app
 
 **Import Config** — Applies non-secret settings from a JSON file and lists skipped unknown keys in the status bar and Log panel.
 
-**Configuration lifetime** — Stop leaves the current Config choices in place so the same loaded extension session can be started again deliberately. Unloading/reloading the extension or restarting Burp returns the UI to defaults; use **Export Config** when you want to recreate non-secret choices later. Secrets and imported certificate/key bytes are never included in that file.
+**Configuration lifetime** — Stop leaves the current Config choices in place so the same loaded extension session can be started again deliberately. Unloading/reloading the extension or restarting Burp returns the UI to defaults; **Export Config** preserves non-secret choices for later reload. Secrets and imported certificate/key bytes are never included in that file.
 
 **Start** - Validates index naming and destinations, creates indexes, runs startup snapshots for selected sources, and starts live reporters for the run. If a selected index already exists, Start compares its live shard, replica-allocation, refresh settings, and required mapping fields with the bundled index definition. Extra dynamically discovered mapping fields are allowed. A confirmed incompatible index prevents **Database** from starting without changing or deleting data. If **Files** initialized successfully, export continues with Files alone; otherwise Start returns to **Stopped**. Database export can start after the settings are aligned or the index is recreated. If a least-privilege database principal can use the index but receives HTTP 401/403 specifically when reading `_settings`, Log warns and Start continues without the optional settings/mapping compatibility check.
 
@@ -444,4 +434,4 @@ Streaming recovery attempts one final refresh of tracked rows during graceful St
 
 Extension unload first requests cooperative cancellation of an active Stop owner and makes a bounded ownership handoff. Closed-panel callbacks cannot update the removed UI. A timeout warning means cleanup could not finish within that ownership budget; it is not a promise of immediate termination for a blocked API call.
 
-Click **Stop** again while shutdown is still running for a **force stop**: remaining remote work is skipped (retry drain, final stats, file validation, connection close), you get a shorter Log summary, pools reclaim with a ~1 s cap, and status shows **Force-stopped**.
+Click **Stop** again while shutdown is still running for a **force stop**: remaining remote work is skipped (retry drain, final stats, file validation, connection close), Log emits a shorter summary, pools reclaim with a ~1 s cap, and status shows **Force-stopped**.

@@ -84,7 +84,7 @@ Stats **Copy** and Stop's `misc_stats` summary use a separate `Streaming Recover
 | `snapshot_wire_bytes` | Sum of observed source response-body lengths across admitted stream revisions. Repeated full snapshots count again; omitted video bodies also contribute their observed length. This is not distinct traffic volume, serialized bytes, memory usage, or destination storage size. |
 | `final_unread` | At Stop, tracked rows not successfully refreshed in the bounded final pass, or `not_attempted` when it did not begin. Nonzero can mean response tails are absent. Zero is not proof of stream completion, full discovery, or successful destination delivery. The value is a final-pass result, not an active polling backlog gauge. |
 
-Streaming snapshots appear under **Traffic → Proxy**, including when **Proxy History** is unchecked. Database keeps the latest successfully indexed revision per `meta.capture.id`, while Files append snapshots. **Exported** counts successful creates and replacements, not stored records; **Written** counts successful file appends. For example, two streams with five successfully delivered revisions each can show ten writes per destination but only two database records. An independent live callback record can coexist with a recovered stream. For Files, choose the largest `meta.capture.revision` per capture when you need its latest observation. Zero write failures does not guarantee complete streaming coverage when retention, resource limits, Stop, or the five-minute cutoff prevented later observations. See [Reference](Reference#streaming-observations-and-coverage).
+Streaming snapshots appear under **Traffic → Proxy**, including when **Proxy History** is unchecked. Database keeps the latest successfully indexed revision per `meta.capture.id`, while Files append snapshots. **Exported** counts successful creates and replacements, not stored records; **Written** counts successful file appends. For example, two streams with five successfully delivered revisions each can show ten writes per destination but only two database records. An independent live callback record can coexist with a recovered stream. For Files, the largest `meta.capture.revision` per capture is the latest observation. Zero write failures does not guarantee complete streaming coverage when retention, resource limits, Stop, or the five-minute cutoff prevented later observations. See [Reference](Reference#streaming-observations-and-coverage).
 
 ### Live HTTP Capture
 
@@ -191,7 +191,7 @@ In-app Misc Stats tooltips cite Data Integrity guidance without clickable URLs. 
 
 Misc Stats OpenSearch subgroups (Session, Traffic, Traffic Spill, Retry) help distinguish retained export work from a memory leak.
 
-## Stop reconciliation (Log panel lines)
+## Stop reconciliation
 
 During graceful **Stop**, the exporter attempts one final `stats_snapshot` write when **Exporter → Stats** is selected and at least one Files or Database destination remains enabled, subject to the remaining Stop budget. It then validates selected Files artifacts and logs compact `[Stats] Session stop` JSON for `file_counts` (when Files is selected) and `misc_stats`. There is no Stop `search_counts` entry and no database `_refresh` / `_count` readback.
 
@@ -242,7 +242,7 @@ Counters in StatsPanel, snapshot completion logs, and exporter `stats_snapshot` 
 - Re-sending NDJSON reuses its action IDs. Ordinary actions update their existing documents; guarded streaming actions replace only older versions and can return expected equal/older version conflicts. A later export run creates new identities, and append-mode Files output keeps the new pairs after earlier content.
 - Even on a fresh destination index, stream replacements can make session **Exported** exceed `_count`. On reused indexes, earlier runs, manual imports, and other writers also affect logical totals. File snapshots and database records need not have matching counts.
 
-**User checklist:** Use **Exported** and failure/recovery counters to review delivery work, then `_count` and a spot `_search` to review stored records. For streaming recovery, check the capture ID, latest revision, and response content rather than expecting `_count` to equal the number of writes. Counters reset on each Start (`resetForRun`). Exporter `stats_snapshot` uses `indexes.<key>.exported` and `count` (same successful-write value).
+**Delivery review:** **Exported** and failure/recovery counters show delivery work; `_count` and a spot `_search` show stored records. For streaming recovery, check the capture ID, latest revision, and response content rather than expecting `_count` to equal the number of writes. Counters reset on each Start (`resetForRun`). Exporter `stats_snapshot` uses `indexes.<key>.exported` and `count` (same successful-write value).
 
 
 ## Exporter stats_snapshot in OpenSearch
@@ -304,8 +304,8 @@ Filter to stats documents with:
 
 
 
-## Traffic and memory (constraints)
-- **Behaviour:** Ordinary live Proxy documents are built on native Proxy callbacks; other live HTTP tools use general HTTP callbacks, without History lookup or Notes mutation. Independent streaming observations are built on a single cost-paced background History worker. Both use the bounded traffic queue; database sends run off the callback thread (see [Contributor Guide - Traffic export path](Contributor-Guide#traffic-export-path-offload-and-batching)). The traffic path drains the queue into time- and byte-bounded NDJSON batches for the standard Bulk API (not the Streaming Bulk API). Each request body is materialized before signing and sending; this is batch chunking, not HTTP chunked transfer, and it avoids assembling a full `BulkRequest` object. Batching, time-based flush, and a 5 MiB cap per bulk request bound delivery work separately from stream observation limits. Video responses are always metadata-only in both destinations; that policy is separate from database Body Truncations.
+## Traffic and memory
+- **Behaviour:** Ordinary live Proxy documents are built on native Proxy callbacks; other live HTTP tools use general HTTP callbacks, without History lookup or Notes mutation. Independent streaming observations are built on a single cost-paced background History worker. Both use the bounded traffic queue; database sends run off the callback thread (see [Contributor Guide - Traffic export path](Contributor-Guide#traffic-export-path)). The traffic path drains the queue into time- and byte-bounded NDJSON batches for the standard Bulk API (not the Streaming Bulk API). Each request body is materialized before signing and sending; this is batch chunking, not HTTP chunked transfer, and it avoids assembling a full `BulkRequest` object. Batching, time-based flush, and a 5 MiB cap per bulk request bound delivery work separately from stream observation limits. Video responses are always metadata-only in both destinations; that policy is separate from database Body Truncations.
 - **Managed temp root:** Automatic, non-user-chosen exporter disk writes use one root named `{java.io.tmpdir}/burp-exporter`. Sensitive artifacts live below `instances/<instance-id>/projects/<project-id>/...`, not in shared flat spill directories.
 - **Instance ownership:** Every loaded extension instance holds an operating-system lock on its instance tree. Directories and files must be real, non-symlink, owned by the running principal, and restricted to that owner. Startup cleans only abandoned unlocked instance trees; a live instance's tree is never traversed as abandoned data.
 - **Spill path:** Current-run traffic overflow uses the active instance/project `spill` directory. Stop/unload discards it, and abandoned crash artifacts are discarded during a later safe startup; spill is never replayed into a new export run.
@@ -314,7 +314,7 @@ Filter to stats documents with:
 - **Sink-specific low-disk behavior:** If disk/file sink is the only active sink, low disk stops export and the control status reads `Stopped due to low disk space`. If OpenSearch remains enabled, local disk writes stop while OpenSearch export can continue; status identifies that only local disk writes stopped.
 - **Current write surfaces covered by the guard:** traffic spill, transactional config export, JSON file creation, and exporter-managed temporary files. The Log panel has no save-to-file action. New file-writing paths use the same guard so low-disk behavior remains consistent.
 
-### In-process memory guards (catalog)
+### In-process memory guards
 
 Canonical list for contributors; users use Misc Stats rows (hover for detail). Implementation detail: [Contributor Guide](Contributor-Guide).
 
@@ -335,7 +335,7 @@ Canonical list for contributors; users use Misc Stats rows (hover for detail). I
 
 Misc Stats (**Overview**, **Database** / **Database Capacity**, **Traffic**, **Traffic Spill**, **Retry**, **Database Run Peaks**, JVM rollups) is the live surface. **Copy** exports File Counts + Database Counts + Misc Stats as plain text for bug reports. Dashboard is intentionally quiet when export is stopped.
 
-### Heap-vs-RSS reconciliation (OS process memory)
+### Heap-vs-RSS reconciliation
 
 Committed JVM heap rarely returns to the OS after allocation — compare Misc Stats **Heap Used / Max** and direct/mapped buffer pools to Burp RSS in Task Manager, Activity Monitor, or `top`/`htop`/`ps`. Connection pools close on Stop/unload and rebuild lazily on next Start. The exporter does not call `System.gc()`.
 

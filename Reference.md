@@ -124,7 +124,7 @@ These entries affect whether documents reached OpenSearch or whether exact-searc
 
 ##### Count and reconciliation logs
 
-Stop reconciliation lines (`[Stats] Session stop`, final stats push): [Stats Panel — Stop reconciliation](Stats-Panel#stop-reconciliation-log-panel-lines). Compare with OpenSearch validation below.
+Stop reconciliation lines (`[Stats] Session stop`, final stats push): [Stats Panel — Stop reconciliation](Stats-Panel#stop-reconciliation). Compare with OpenSearch validation below.
 
 ##### Viewing limitations
 
@@ -245,14 +245,14 @@ For a broad check that any helper was ignored, use:
 
 #### Document Identity, Dedupe, and Re-import
 
-##### Document identity (`meta` and Bulk action `_id`)
+##### Document identity
 
 - **`meta` in `_source`:** Every exported document includes `meta.schema_version`, `meta.extension_version`, and `meta.indexed_at`. Search-only fitting additionally sets `meta.search_truncated=true` when large fields are shortened for a database request.
 - **Streaming observations:** `meta.capture.id` identifies one exact History row observed within a run. Its revisions share that capture ID as their database `_id`, so newer successful revisions replace the earlier database document. The capture ID does not identify an independently observed HTTP callback record, another retained row, or the same row in a later run.
 - **Bulk action `_id`:** Ordinary prepared operations use their own client-generated UUID as `_id`. Streaming recovery uses the capture UUID instead, with `meta.capture.revision` as the action's external version. Each snapshot still has a separate internal operation ID for delivery and accounting. Database identity, revision, and operation identity survive retries, spill, and search fitting; they are assigned by the producer, not inferred from selected `_source` fields.
 - **Bulk NDJSON files:** Each document is an action/source line pair. Ordinary actions use `{"index":{"_id":"..."}}`; a streaming revision uses an action such as `{"index":{"_id":"<capture-id>","version":3,"version_type":"external"}}`. Files append every successfully written pair, including earlier revisions. `_index` is omitted so the user selects the destination through `/{index}/_bulk`. JSONL contains only source lines, with no Bulk action metadata.
 
-- **Database acknowledgment integrity:** If a Bulk response contains more item results than the exporter sent, the response cannot be reconciled safely (`bulk_response_item_count_mismatch`). The exporter treats every attempted operation as retryable instead of counting surplus successes or treating an ambiguous item as a permanent rejection. Retries preserve the original database ID and any streaming version guard, avoiding a new copy or rollback to stale streaming content. This does not rewrite Files output. The usual [bounded retry and Stop behavior](Log-Panel#export-retries-and-outage) still applies; check **Failures**, **Recovered Failures**, and **Permanent Drops** when assessing delivery. Log catalog: [Indexing failures](Log-Panel#indexing-failures-ingestion).
+- **Database acknowledgment integrity:** If a Bulk response contains more item results than the exporter sent, the response cannot be reconciled safely (`bulk_response_item_count_mismatch`). The exporter treats every attempted operation as retryable instead of counting surplus successes or treating an ambiguous item as a permanent rejection. Retries preserve the original database ID and any streaming version guard, avoiding a new copy or rollback to stale streaming content. This does not rewrite Files output. The usual [bounded retry and Stop behavior](Log-Panel#export-retries-and-outage) still applies; check **Failures**, **Recovered Failures**, and **Permanent Drops** when assessing delivery. Log catalog: [Indexing failures](Log-Panel#indexing-failures).
 
 ##### Deduplication policy
 
@@ -337,7 +337,7 @@ Each revision is a full observation, not a delta. A newer revision replaces the 
 
 Files remain an append-only record of successfully written observations. NDJSON carries the same capture ID and external version in each action; preserve those fields when importing it. Replaying equal or older actions can yield expected item-level `409` version conflicts. JSONL has no action metadata, so any later database import needs its own ID/version handling. See [Config — manual Bulk upload](Config-Panel#manual-bulk-api-upload).
 
-Separate History rows, identical concurrent streams, reconnects, and new runs have separate capture identities. Replacement does not consolidate independent callback documents or explicit Proxy History exports. Previously indexed separate revisions for the same stream remain as independent database documents until you manage them; Start does not delete or consolidate them. Traffic capture fields remain non-toggleable metadata in **Index Fields**, with source tooltips explaining their origin; explicit Proxy History snapshots keep their own source contract even for SSE responses.
+Separate History rows, identical concurrent streams, reconnects, and new runs have separate capture identities. Replacement does not consolidate independent callback documents or explicit Proxy History exports. Earlier indexed separate revisions for the same stream remain as independent database documents until deleted or reindexed; Start does not delete or consolidate them. Traffic capture fields remain non-toggleable metadata in **Index Fields**, with source tooltips explaining their origin; explicit Proxy History snapshots keep their own source contract even for SSE responses.
 
 For gRPC, an HTTP 200 response and intact message bytes do not establish a successful RPC. Burp's original History response can omit trailing status that is available through an ordinary response callback. Recovery retains the available body and marks status availability; it does not guess a successful status or combine a callback's trailers with a History row through an unproven match. This field is not a general trailer-capture guarantee.
 
@@ -540,7 +540,7 @@ User-visible outcomes from export-efficiency work. Log signals: [Log Panel](Log-
 - Adaptive batch sizing under cluster stress; shared soft outage + cooldown (5s → 15s → 30s → 60s) and shared AIMD bulk byte budget across OpenSearch / Amazon OpenSearch / Elasticsearch; bounded retry queues and outage mode
 - Parallel snapshot export with shared chunk tuning, per-lane prepared-byte/throughput history for the next startup slice allowance, and periodic deduplication
 
-Implementation detail (orchestration, traffic offload/batching, batch controller API): [Contributor Guide — Export orchestration](Contributor-Guide#export-orchestration-implementation) · [Traffic export path](Contributor-Guide#traffic-export-path-offload-and-batching) · [Adaptive batch size](Contributor-Guide#adaptive-batch-size-implementation).
+Implementation detail (orchestration, traffic offload/batching, batch controller API): [Contributor Guide — Export orchestration](Contributor-Guide#export-orchestration) · [Traffic export path](Contributor-Guide#traffic-export-path) · [Adaptive batch size](Contributor-Guide#adaptive-batch-size).
 
 ## Troubleshooting
 
@@ -552,7 +552,7 @@ Implementation detail (orchestration, traffic offload/batching, batch controller
 | Authorization disappears during a run | Database enters Authorization Recovery instead of stopping. Queued retries remain retained; automatic probes use increasing backoff. After access returns, selected index settings/mappings are revalidated and reproducible snapshots are replayed to Database only when the cluster changed or indexes were recreated. [Config - Credential lifetime](Config-Panel#credential-lifetime-and-mid-run-auth-failures); [Log - Export retries](Log-Panel#export-retries-and-outage) |
 | Backlog done but database not caught up | [Log — Run health](Log-Panel#run-health); [Stats — Failures vs Recovered](Stats-Panel#file-counts-and-database-counts) |
 | Live Proxy documents absent or delayed | Check run readiness, selected Proxy source, scope, Traffic Counts, pending orphans, queue/spill and destination failures/retries. Live export has no History-identity prerequisite. [Live Proxy capture](#live-proxy-capture-and-history-ids) |
-| No `[SnapshotExport]` after **Start** | [Log — Run checklist](Log-Panel#run-checklist-startup-and-snapshot-lines) |
+| No `[SnapshotExport]` after **Start** | [Log — Run checklist](Log-Panel#run-checklist) |
 | Amazon throughput gap / chart lull | [Log — Amazon signals](Log-Panel#amazon-opensearch-signals); [Stats — Database Capacity](Stats-Panel#database-capacity); [Stats FAQ](Stats-Panel#amazon-opensearch-search-destination-faq) |
 | Soft outage / shared cooldown / "export stopped?" | [Stats FAQ](Stats-Panel#amazon-opensearch-search-destination-faq); capacity pressure uses pacing, while repeated AUTH pauses for automatic recovery without disabling Database |
 | Remote Database: chart lull / Failures ahead of Recovered | [Config — Monitoring remote database exports](Config-Panel#monitoring-remote-database-exports); wait for backlog + recovery (often >> 5 minutes); [Stats — Database Capacity](Stats-Panel#database-capacity) |
@@ -562,7 +562,7 @@ Implementation detail (orchestration, traffic offload/batching, batch controller
 | Credentials or destination values appear in diagnostics | Current destination paths redact known session credentials, sensitive headers/parameters, and common echoed-field patterns. Preserve the log and treat any remaining secret exposure as a bug. [Log — What to expect](Log-Panel#what-to-expect) |
 | Temporary / session credentials mid-run | Prefer Amazon **IAM SigV4 - Profile**; [Config — Credential lifetime](Config-Panel#credential-lifetime-and-mid-run-auth-failures) |
 | DEBUG `[ParameterIntegrity]` | Hover Stats row; [Parameter integrity messages](Reference#parameter-integrity-messages) |
-| ERROR / `[PERMANENT]` | [Log — Indexing failures](Log-Panel#indexing-failures-ingestion) |
-| **Exported** vs `_count` mismatch | [Stats — Stop reconciliation](Stats-Panel#stop-reconciliation-log-panel-lines); [OpenSearch API](https://github.com/AnomalousVectors/opensearch/wiki/OpenSearch); remember cumulative `_count` and nested Lucene inflation ([Stats FAQ](Stats-Panel#amazon-opensearch-search-destination-faq)) |
+| ERROR / `[PERMANENT]` | [Log — Indexing failures](Log-Panel#indexing-failures) |
+| **Exported** vs `_count` mismatch | [Stats — Stop reconciliation](Stats-Panel#stop-reconciliation); [OpenSearch API](https://github.com/AnomalousVectors/opensearch/wiki/OpenSearch); remember cumulative `_count` and nested Lucene inflation ([Stats FAQ](Stats-Panel#amazon-opensearch-search-destination-faq)) |
 | Discover empty | [OpenSearch Dashboards](https://github.com/AnomalousVectors/opensearch/wiki/OpenSearch-Dashboards) — pattern, time field, range |
 | Discover Bad Request (large body) | [Dashboards — Known limits](https://github.com/AnomalousVectors/opensearch/wiki/OpenSearch-Dashboards) |
