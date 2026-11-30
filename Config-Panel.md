@@ -93,6 +93,8 @@ This recovery path applies to **streaming live Proxy HTTP responses** only. It d
 
 Burp does not expose Repeater tabs through the Montoya API, so Repeater Tabs capture is **best-effort**. On Start, the extension temporarily controls Burp's UI to walk request tabs and capture their contents, then restores the prior tool, selected tab, and collapsed or expanded groups on a best-effort basis. Walk duration grows with tab count; Burp UI interaction during the walk can be unreliable until it finishes. The in-app Repeater Tabs notice covers the same startup expectation. Walk and retry mechanics: [Contributor Guide — Implementation map](Contributor-Guide#implementation-map).
 
+Document preparation and destination delivery continue in the background after tab capture; their remaining work does not require the UI walk to remain active. They share snapshot memory admission with other snapshot sources, so capture completion and delivery completion can occur at different times.
+
 Exported pairs go to the traffic index with `tool=Repeater Tabs`. Exportable slots are top-level standalone tabs and child tabs inside Repeater groups; group containers and editor sub-tabs (Pretty, Raw, Hex, Render, Hackvertor, and similar) are not exported as Repeater tabs.
 
 **Dedupe and metadata**
@@ -134,6 +136,12 @@ Repeater TRACE fields:
 
 Historic Proxy WebSocket rows are exported only when **Proxy History** is selected; selecting **Proxy** alone does not replay old WebSocket History. Live Proxy frames are exported only while **Proxy** is selected and the run is active. The non-Proxy live handler skips duplicate Proxy registrations. Scope-filtered frames are skipped silently.
 
+Live message capture attaches once Start finishes destination setup and the run is ready; it does not wait for the History backlog to finish exporting. Capture detaches when export stops or the corresponding source is deselected. Restarting export can resume capture on still-open connections observed since the extension loaded; a reconnect is not required for those connections. Connections already open when the extension loads are not discovered retroactively; reconnect them for live capture.
+
+Messages exchanged while stopped are not replayed by live capture. Stop does not close WebSocket connections; a message already inside a Burp callback may still finish. A [detachment warning](Log-Panel#live-websocket-capture) means Burp may still invoke a forwarding handler even though export observation has stopped.
+
+**Known Burp limitation:** live WebSocket text handling can alter non-ASCII payloads in both directions, affecting the application traffic as well as exported content. Compressed text messages can be affected even when their uncompressed content is ASCII. Binary messages use a separate byte-based path. Review [Reference — WebSocket text fidelity](Reference#websocket-text-fidelity) before capturing applications that depend on these payloads. Live Proxy and live Repeater/other-tool capture remain available; the exporter does not apply a speculative text-encoding repair.
+
 ## Export Scope
 
 Second card: **Burp Suite's**, **Custom** (up to 100 host or regex rows), or **All**. The custom grid supports plain strings and regex (toggle per row, live validation). Scope applies together with the selected sources and destinations from **Start** onward.
@@ -152,6 +160,7 @@ Second card: **Burp Suite's**, **Custom** (up to 100 host or regex rows), or **A
 - **Agent-readable text** lands in optional `body.text` only when the deepest decoded bytes are classified as textual (skipped for most `image/*`, `audio/*`, `video/*`, `font/*`, and `model/*`; `application/octet-stream` is considered only when `Content-Encoding` is present). Included binary payloads remain available in Base64 even when text is null.
 - **Request-only gzip magic sniff** when no `Content-Encoding` but declared form/multipart and wire starts with `0x1f 0x8b`.
 - **Supplements** `request.parameters` BODY rows from decompressed urlencoded forms when Burp returns none.
+- **Parameter integrity** — Burp-provided parameter strings are preserved as returned. For form parameters derived by the exporter, whitespace and the declared supported charset are respected; malformed escapes remain literal, and an undecodable component retains its encoded spelling without discarding other parameters. These searchable fields do not replace the captured body bytes.
 - **Database pressure fitting** can prefix-truncate body/payload and other large fields only when a prepared search document exceeds the current bulk byte budget. The indexed document sets `meta.search_truncated=true` and affected objects set `truncated=true`; body/payload length fields retain the original captured length. Files keep the full original document.
 
 ### Indexes and population
@@ -185,7 +194,7 @@ Schema source for contributors: [search/mappings](https://github.com/AnomalousVe
 
 ## Destinations
 
-No cluster yet? [OpenSearch wiki — Home](https://github.com/AnomalousVectors/opensearch/wiki) (Docker, password, TLS). **Trust pinned certificate** uses stack `root-ca.pem`: [TLS certificates](https://github.com/AnomalousVectors/opensearch/wiki#tls-certificates).
+No cluster yet? [OpenSearch wiki — Home](https://github.com/AnomalousVectors/opensearch/wiki) (Docker, password, TLS). For **Trust pinned certificate**, import the certificate presented by the API server: the example stack's `opensearch.pem`, not its `root-ca.pem` CA certificate. See [TLS certificates](https://github.com/AnomalousVectors/opensearch/wiki#tls-certificates). A pin must match the server's leaf certificate exactly; replace the imported pin when that certificate changes.
 
 Available destinations are **Files**, **Database** (**Amazon OpenSearch**, **Elasticsearch**, or **OpenSearch**, in that UI order), or both. One database destination is active at a time. Path, format, disk-limit, auth, and TLS labels provide additional detail on hover.
 
@@ -194,6 +203,8 @@ Available destinations are **Files**, **Database** (**Amazon OpenSearch**, **Ela
 **Files** — On-disk export under a chosen root. **Start** preflights the path. Format choice, append behaviour, and re-import rules: [Formats](#formats).
 
 **Database** — One search destination at a time. The **Base URL** is an absolute HTTP or HTTPS root endpoint only (scheme, host, optional port `1-65535`); a trailing `/` is removed. Paths, query strings, fragments, and embedded credentials are rejected — for example `https://opensearch.url:9200` is valid, while `https://host.example/prefix` or `https://user:pass@host.example` is not. Auth modes depend on endpoint type ([Auth type filtering](#auth-type-filtering-by-endpoint)). Secrets stay in session memory only; re-enter after restart. Non-secrets survive **Import Config** / **Export Config**.
+
+Use the database's final root URL directly. Test Connection and database exports do not follow HTTP redirects, including redirects on the same host, so credentials and exported content are not forwarded to a different URL. A redirect is reported as an HTTP `3xx` failure; update **Base URL** to the final endpoint before retrying.
 
 ### Monitoring remote database exports
 
@@ -339,7 +350,7 @@ The database clients own their transports, connection pools, destination authent
 
 ### Credential lifetime and mid-run auth failures
 
-- **IAM SigV4 — Profile** re-resolves credentials on every signed request. Temporary credentials renew when the AWS profile is SSO, assume-role, or `credential_process` and the SDK refresh succeeds. AWS shared-config / SSO / role chains can refresh without pasting a new session token.
+- **IAM SigV4 — Profile** uses an SDK credential provider reused within the active export run while the selected profile files and settings remain unchanged. Each signed request obtains credentials from that provider; cached temporary credentials are refreshed by the SDK when supported. SSO, assume-role, or `credential_process` profiles can renew without pasting a new session token when their underlying authentication and refresh succeed. Changing profile files/settings or starting a new run replaces the provider.
 - **IAM SigV4 - Static** with a session token does **not** renew. Profile, or Static keys with Session Token blank, are better suited to multi-day or unattended Amazon runs.
 - **Bearer tokens** (OpenSearch / Elasticsearch) are the same short-lived paste class. API key, when available, or Basic generally suits longer runs.
 - Burp does **not** implement STS AssumeRole auto-refresh.
@@ -431,6 +442,8 @@ Import applies recognized settings and lists skipped items when any of these app
 **Stop** — First click starts a **graceful stop**: new live request intake closes immediately (indicator **Stopping**; status shows queued traffic, spill, and retries), while the current run token remains valid long enough for already accepted destination work to drain. Shutdown aims for about a **20 second** wall-clock budget: finish the in-flight traffic bulk, stop periodic reporters, drain accepted traffic, clear remaining queue/spill state, drain retries when the database is enabled (Stop-path cooldown waits capped at **2 seconds**), push final exporter stats, validate selected file artifacts, log file-count and Misc Stats session summaries, discard pending run-scoped request and spill state, close destination connection pools, and return to **Stopped**. Stop does **not** call database `_refresh` or `_count`; database totals remain available in the destination and the UI/Copy surfaces use session counters. Retries still undrained at the deadline become **Permanent Drops** in the Stop summary (not silent loss). Unresolved live-traffic state is not carried into a later Start. Cancelled pushes log at TRACE and do not add to failure counters.
 
 Streaming recovery attempts one final refresh of tracked rows during graceful Stop, using at most **half the remaining time** within the existing 20-second shutdown budget. It reserves time for delivery and cleanup, shortening or skipping the refresh when little time remains. Earlier snapshots still drain; a warning and `final_unread` report rows not successfully refreshed. Stop does not wait for every stream to finish or delay traffic forwarding. See [Reference — polling and resource behavior](Reference#polling-and-resource-behavior) for the allowance and its limits.
+
+The 20-second allowance is a maximum for outstanding work, not a minimum wait: an idle, drained run can stop promptly. Work accepted by one run remains tied to that run's destinations and accounting; a delayed completion is not reassigned to a later Start.
 
 Extension unload first requests cooperative cancellation of an active Stop owner and makes a bounded ownership handoff. Closed-panel callbacks cannot update the removed UI. A timeout warning means cleanup could not finish within that ownership budget; it is not a promise of immediate termination for a blocked API call.
 
