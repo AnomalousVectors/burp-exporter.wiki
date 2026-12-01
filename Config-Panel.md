@@ -48,7 +48,7 @@ On **Burp Suite Community Edition**, Config disables sources and traffic tools t
 
 The exported pair is the **sent request after Burp request processing** plus the **original server response**, before later client-bound response edits or automatic modifications. Live Proxy capture uses native Proxy callbacks; other live HTTP tools use general HTTP callbacks. Explicit History snapshots use `finalRequest()` and the documented received server response.
 
-For ordinary live Proxy observations, `burp.message_id` is the native Proxy callback ID, **not** the UI Proxy History number. Other live HTTP tools use their general HTTP callback IDs. Live Proxy reads `burp.proxy.listener_port` directly from its native callback. On callback documents, `burp.proxy.history_id`, the History edited flag, modification-stage arrays, and first-byte timing remain unavailable. Callback timestamps provide observed live timing. Explicit **Proxy History** exports retain their real row IDs and available row metadata. The separate streaming observations below also retain their own History row metadata; they do not add it to a callback document.
+For ordinary live Proxy HTTP observations, `burp.message_id` is the native Proxy callback ID, **not** the UI Proxy History number. Other live HTTP tools use their general HTTP callback IDs. Live Proxy HTTP reads `burp.proxy.listener_port` directly from its native callback. On callback documents, `burp.proxy.history_id`, the History edited flag, modification-stage arrays, and first-byte timing remain unavailable. Callback timestamps provide observed live timing. Explicit **Proxy History** exports retain their real row IDs and available row metadata. The separate streaming observations below also retain their own History row metadata; they do not add it to a callback document.
 
 **Notes are strictly read-only.** Exported Notes retain the source text verbatim, including any marker-like text already present. Live capture does not depend on whether Burp records the exchange in History.
 
@@ -135,6 +135,8 @@ Repeater TRACE fields:
 
 
 Historic Proxy WebSocket rows are exported only when **Proxy History** is selected; selecting **Proxy** alone does not replay old WebSocket History. Live Proxy frames are exported only while **Proxy** is selected and the run is active. The non-Proxy live handler skips duplicate Proxy registrations. Scope-filtered frames are skipped silently.
+
+Live Proxy WebSockets use matching upgrade-handshake metadata to obtain `burp.proxy.listener_port` on a best-effort basis. Missing or ambiguous matches leave the port empty without preventing frame export. Burp-originated tools such as Repeater have no ingress Proxy listener, so the field remains empty. See [Reference — WebSocket listener ports](Reference#websocket-listener-ports) for matching limits and connection lifetime.
 
 Live message capture attaches once Start finishes destination setup and the run is ready; it does not wait for the History backlog to finish exporting. Capture detaches when export stops or the corresponding source is deselected. Restarting export can resume capture on still-open connections observed since the extension loaded; a reconnect is not required for those connections. Connections already open when the extension loads are not discovered retroactively; reconnect them for live capture.
 

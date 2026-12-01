@@ -46,7 +46,7 @@ This distinction separates derived-field adjustments from raw evidence loss:
 - **Decoded evidence:** `body.decoded_b64` preserves the deepest successful progressive decode, even if the remaining representation is binary or a later encoding layer fails. `body.content_encoding.applied`, `.remaining`, and `.complete` make partial decoding explicit. Up to eight layers are attempted with an 8 MiB expanded-output bound per layer.
 - **Derived text:** `body.text` is searchable and useful for LLM/agent workflows, but it is conditional and derives from the deepest decoded bytes. A missing `body.text` usually means the representation is binary or the media type is not appropriate for text extraction; it does not mean the bytes were thrown away.
 - **Derived parameters:** `request.parameters` is a search helper built from Montoya parameter APIs plus exporter safeguards. It may be capped, supplemented, or intentionally incomplete while raw body bytes remain complete. Supplemental form decoding preserves literal whitespace, decodes valid percent escapes once, and leaves malformed escapes literal. A component that cannot be decoded in the selected charset retains its encoded spelling rather than replacement characters. Use raw body evidence to resolve ambiguous or intentionally malformed form data.
-- **Best-effort metadata:** Repeater tab/group fields and live callback timing depend on the public API/Swing surfaces. Native live Proxy callbacks supply their listener port, but callback observations do not supply History IDs, row edited flags or modification-stage arrays. Separate History-backed streaming observations retain their own row metadata without enriching or joining callback records. See [Live Proxy capture and History IDs](#live-proxy-capture-and-history-ids).
+- **Best-effort metadata:** Repeater tab/group fields and live callback timing depend on the public API/Swing surfaces. Native live Proxy HTTP callbacks supply their listener port; [live Proxy WebSockets](#websocket-listener-ports) associate it from matching upgrade metadata when available. HTTP callback observations do not supply History IDs, row edited flags or modification-stage arrays. Separate History-backed streaming observations retain their own row metadata without enriching or joining callback records. See [Live Proxy capture and History IDs](#live-proxy-capture-and-history-ids).
 - **Export Stats:** exporter `stats_snapshot` and `parameter_integrity_detail` documents explain what happened during export; they are not application traffic evidence.
 
 #### Logging
@@ -157,6 +157,20 @@ The Traffic index, Sitemap HTTP documents, Findings `requests_responses`, and Fi
 - Removed dynamic HTTP header fields include `request.header.<name>` and `response.header.<name>`. Use nested header rows instead.
 
 WebSocket traffic uses `websocket.message_type` for the type supplied by Burp and `websocket.inferred_message_type` for the exporter's payload-byte classification. Historic Proxy WebSocket rows expose `websocket.history_has_edited_payload`; live Proxy frames expose `websocket.change_stages` when both received and about-to-be-sent payloads were observed. `websocket.payload.b64` preserves the bytes available to the exporter, subject to search-only size fitting; live text payloads have the upstream limitation below and are not a universal original-wire-byte guarantee.
+
+#### WebSocket listener ports
+
+`burp.proxy.listener_port` identifies the **ingress Burp Proxy listener**, such as 8080 or 8081.
+
+| WebSocket source | Listener-port availability |
+| --- | --- |
+| Live Proxy | Best-effort association with the observed HTTP upgrade handshake; unavailable or ambiguous matches remain `null`. |
+| Proxy History | The listener port retained on that exact History row. |
+| Burp-originated tools, including Repeater | No ingress Proxy listener; the field remains `null`. |
+
+Live association compares the destination, exact path/query and WebSocket handshake key. Reusing matching handshake metadata across different listeners makes the association ambiguous. Missing, malformed or rewritten metadata can also prevent matching. Frames still export without a listener port; an empty value does not mean the frame was discarded. If a later conflicting handshake makes an association ambiguous, subsequent frames have an unknown port; previously exported records are not rewritten. Optional field selection can omit the field entirely.
+
+The lookup retains at most **4,096** recent handshake entries for **five minutes after their last observation**, without polling Proxy History or inspecting frame payloads. Capacity or expiry can leave a new connection's listener unknown. **This is not a five-minute WebSocket capture limit:** an established connection keeps its associated port across Stop/Start and lookup expiry, unless a conflicting observation invalidates it. Handshakes observed since extension load can supply metadata even when they occurred before Start; messages exchanged while export is stopped are not exported. HTTP streaming-response recovery has its own separate five-minute observation window.
 
 #### WebSocket text fidelity
 
@@ -331,7 +345,7 @@ These are Burp's HTTP API representations, not TCP/TLS packet captures. Protocol
 | `burp.timing.req_sent`, `end`, `req_sent_to_res_end` | Source callback timestamps and their difference, not precise socket timing | Valid row timing data; unavailable/sentinel data stays unavailable |
 | `burp.timing.req_sent_to_res_start` | `null`: callbacks do not expose first-byte timing | Valid row first-byte duration |
 
-Field selection can omit optional fields entirely. Unavailable values are not guessed zeros, false flags, or empty stage arrays. Existing shared field names remain usable by History and WebSocket producers; WebSocket capture and source rules are unchanged.
+Field selection can omit optional fields entirely. Unavailable values are not guessed zeros, false flags, or empty stage arrays. Existing shared field names remain usable by History and WebSocket producers. Live Proxy WebSocket `burp.proxy.listener_port` association is covered under [WebSocket listener ports](#websocket-listener-ports).
 
 History-backed live stream observations use the History column's row metadata, except `burp.reporting_tool` is **Proxy** and `burp.is_in_scope` is read from the final request. They retain their own History ID and listener port. No matching ID or port is copied into the independent callback observation.
 
