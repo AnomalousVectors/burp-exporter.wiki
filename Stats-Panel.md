@@ -13,11 +13,13 @@ Top to bottom:
 
 Per-source traffic subrows break down live volume by Burp tool where applicable.
 
-While export is **stopped**, the dashboard refreshes on a reduced cadence (one-fifth the active rate); full refresh resumes on **Start**. Chart style (**Smooth**, **Simple**, **Accessible**) persists across runs. The heap chart is JVM-wide — a non-zero baseline when stopped is normal.
+When stopped, Stats refreshes at one-fifth its active rate. **Start** restores full refresh. Chart style (**Smooth**, **Simple**, or **Accessible**) persists across tab changes and Stop/Start; **Import Config** can restore it.
 
-**Smooth** uses denser spline interpolation, rounded joins, and extra Y-axis headroom so short throughput spikes remain fluid without clipping. It changes presentation only; it does not invent extra samples or alter the underlying counters.
+The heap chart covers the entire Burp JVM, so nonzero memory use while export is stopped is normal.
 
-Throughput Y axes account for the highest value throughout the visible time window, not only the latest sample. Earlier visible peaks therefore remain within the chart after traffic slows. Tick spacing scales with the range, favoring readable 5-based increments where practical while keeping small rates legible. This applies to Smooth, Simple, and Accessible views.
+**Smooth** softens the chart lines for readability. It changes presentation only, not the underlying samples or counters.
+
+All chart styles scale the Y axis to the highest value in the visible window, keeping earlier peaks in view after traffic slows. Tick spacing favors readable 5-based increments where practical, while keeping small rates legible.
 
 ## File Counts and Database Counts
 
@@ -32,13 +34,22 @@ File Counts follows local artifact delivery: **Index**, **Written**, **Failures*
 
 **Integrity** shows `-` for an unselected file, **Pending** before validation, and **OK** or **Failed** after validation.
 
-**Run caught up?** Compare Log `[StartupExport]` / `[SnapshotExport]` completion lines (backlog done) with **Failures** vs **Recovered Failures** here (database caught up when they match, if retry recovery succeeds). See [Log Panel — Run health](Log-Panel#run-health).
+**Run caught up?** Check Log `[StartupExport]` / `[SnapshotExport]` completion lines for backlog progress, then compare **Failures** and **Recovered Failures** for delivery recovery. Neither signal alone proves that all data arrived. See [Run health](Log-Panel#run-health).
 
 **Remote / non-local destinations:** Histogram lulls and **Failures** ahead of **Recovered Failures** are normal while soft outage / cooldown runs — watch [Database Capacity](#database-capacity) gauges. Wait / catch-up guidance: [Config - Monitoring remote database exports](Config-Panel#monitoring-remote-database-exports).
 
-**Failures** vs **Recovered Failures** - index totals are authoritative. **Failures** is a plain first-failure count of documents that reported a failed search push; it does not decrement on later success and is not a multi-round attempt counter (retry-drain re-pushes do not inflate it). **Recovered Failures** is later success via the retry drain (assumed while export is running). **Outstanding** is roughly `Failures - Recovered Failures - Permanent Drops - Retry Drops`. Queued, Recovered Failures, Retry Drops, and Permanent Drops then show the recovery path in chronological order; Misc Stats **Retry Attempts** counts drain re-pushes. Log emits DEBUG on each drain push and INFO when a drain push fails or recovers (recoveries may include `evidence=bulk_item_success`). Every Database Counts and File Counts column header has a tooltip. Traffic source subrows show route Failures and Recovered Failures when attributed; a dash on Recovered Failures means recoveries were index-only or ambiguous when session totals already balance.
+**Failures and recovery:** use index totals as the authoritative counts.
 
-**Unrecovered failures after pressure clears:** Keep the current run active while retry recovery catches up. Graceful Stop makes one bounded final drain; work still undrained at the deadline is reported as **Permanent Drops** and discarded rather than silently retained for a later Start. If the outstanding gap remains - especially on **Amazon OpenSearch** under sustained capacity pressure - a separate **Files-only NDJSON** run provides an importable fallback without adding more work to the pressured Database destination. Details: [Config - File-only fallback](Config-Panel#file-only-fallback).
+- **Failures** counts documents on their first failed database push. Later success does not subtract from it, and retry attempts do not inflate it.
+- **Recovered Failures** counts subsequent success through the retry queue.
+- **Outstanding** is roughly `Failures - Recovered Failures - Permanent Drops - Retry Drops`.
+- **Retry Attempts** in Misc Stats counts retry sends. Log uses DEBUG for each send and INFO for a failed or recovered retry; recovery lines can include `evidence=bulk_item_success`.
+
+Traffic subrows show attributed failures/recoveries when available. A dash under Recovered Failures means recovery was only attributable to the index, or was ambiguous while session totals already balanced. Hover column headers for details.
+
+**Unrecovered failures:** keep the current run active while retries catch up. Graceful Stop makes a bounded final drain, then reports undelivered work as **Permanent Drops** and discards it. A later Start does not resume that work.
+
+If database pressure persists, a separate **Files-only NDJSON** run provides an importable fallback without adding destination load. See [File-only fallback](Config-Panel#file-only-fallback).
 
 **Run boundary:** Stop preserves that run's final counters and peaks in the panel for review. A subsequent Start resets run-scoped tables, counters, peaks, queues, and request-pairing state before new work is counted. This does not clear the Log panel; Log retention is controlled separately from its own **Clear** action.
 
@@ -46,7 +57,7 @@ File Counts follows local artifact delivery: **Index**, **Written**, **Failures*
 
 **Hover each row.** Parameter Integrity drill-down: [Reference — Parameter integrity messages](Reference#parameter-integrity-messages). `stats_snapshot` in OpenSearch: [Exporter stats_snapshot in OpenSearch](#exporter-stats_snapshot-in-opensearch) below.
 
-Destination-gated visibility (current-run relevance):
+Groups appear when relevant to the selected destinations:
 
 - **Files** sections/rows only when the Files destination is selected.
 - **Database** sections/rows only when the Database destination is selected.
@@ -54,16 +65,16 @@ Destination-gated visibility (current-run relevance):
 - **Traffic Spill** metrics (Overview **Traffic Spill Status** and the **Traffic Spill** detail group) show when live traffic export is relevant to the active sink(s).
 - **Live HTTP Capture** and **Streaming Recovery** each have their own detail group when traffic export is relevant to Files and/or Database; they are not part of Overview.
 
-There is no pace control in the UI. Shared AIMD capacity control applies to all search destinations. Larger destination capacity can improve throughput, while client backoff, spill, retry, and resume are designed to preserve progress on constrained deployments.
+Export pacing is automatic for all database destinations. A larger cluster can improve throughput; backoff, retries, and spill help preserve progress when capacity is constrained.
 
 ### Overview
 
-First Misc Stats section (product label **Overview**; older docs said **Global**). Row order:
+First Misc Stats section. Row order:
 
 | Row | Meaning | Color |
 | --- | ------- | ----- |
 | **Export Running** | Whether export is currently running. | **Yes** green / **No** red |
-| **Soft Outage** | `Yes` while gateway/timeout/`429`-class pressure is pacing export via the shared cooldown and retry drain. The database destination stays **enabled**. Repeated auth `401`/`403` uses the separate **Authorization Recovery** state. Clears after meaningful payload / retry-drain progress - **not** from exporter log/stats singles alone. Soft Outage / hard cooldown can pause non-final exporter pushes. | **Yes** yellow and bold / **No** default font |
+| **Soft Outage** | `Yes` while database pressure slows delivery. Database stays enabled. Clears after meaningful bulk/retry progress, not exporter log/stats writes alone; non-final exporter pushes can also pause. Repeated `401`/`403` uses separate Authorization Recovery. | **Yes** yellow and bold / **No** default font |
 | **Authorization Failures** | `No` during normal operation; automatic authorization recovery shows the pause duration, retained backlog, and next probe. | Active pause yellow and bold / **No** default font |
 | **Traffic Spill Status** | Live-traffic overflow valve: **Ready** (empty), **In use** (holds backlog), **Full** (cannot accept more; new live traffic rejected so earliest backlog is kept). Complements Soft Outage across all search destinations. | **Ready** / **In use** default font; **Full** red |
 | **Database Exported Size** | Total bytes successfully exported to the search database this run (shown when Database is enabled). | Default font |
@@ -71,9 +82,9 @@ First Misc Stats section (product label **Overview**; older docs said **Global**
 
 ### Streaming Recovery
 
-The **Streaming Recovery** detail group contains a **Status** row. In the panel and **Copy** output it follows **Traffic Spill**, separately from Overview. It describes the background observer, not the connection or destination's completion state. **Stopped** preserves the last observer summary for review; it does not mean every response was complete.
+**Streaming Recovery** follows **Traffic Spill**, separately from Overview, and contains one **Status** row. It describes the observer—not whether connections ended or delivery completed. **Stopped** retains the last observer summary for review.
 
-Stats **Copy** and Stop's `misc_stats` summary use a separate `Streaming Recovery` section with a `Status` value. The group appears when traffic export is relevant to either destination. `Not running` is the initial observer status; a stopped summary describes the finished observer and is not itself a new workload. Streaming Recovery is not included in Exporter-index `stats_snapshot` documents.
+The same `Streaming Recovery` / `Status` appears in **Copy** and Stop's `misc_stats` summary when traffic export is relevant to either destination. `Not running` is the initial status. This group is not included in Exporter `stats_snapshot` documents.
 
 | Counter | Meaning |
 | ------- | ------- |
@@ -84,24 +95,32 @@ Stats **Copy** and Stop's `misc_stats` summary use a separate `Streaming Recover
 | `removed` | Tracked rows no longer returned by History. |
 | `failures` | Observer initialization/read/preparation errors, separate from file/database write failures. |
 | `snapshot_wire_bytes` | Sum of observed source response-body lengths across admitted stream revisions. Repeated full snapshots count again; omitted video bodies also contribute their observed length. This is not distinct traffic volume, serialized bytes, memory usage, or destination storage size. |
-| `final_unread` | At Stop, tracked rows not successfully refreshed in the bounded final pass, or `not_attempted` when it did not begin. Nonzero can mean response tails are absent. Zero is not proof of stream completion, full discovery, or successful destination delivery. The value is a final-pass result, not an active polling backlog gauge. |
+| `final_unread` | Tracked rows not refreshed during Stop's final pass, or `not_attempted`. Nonzero can mean missing response tails. Zero does not prove completion, full discovery, or successful delivery. This is a final-pass result, not a live backlog count. |
 
-Streaming snapshots appear under **Traffic → Proxy**, including when **Proxy History** is unchecked. Database keeps the latest successfully indexed revision per `meta.capture.id`, while Files append snapshots. **Exported** counts successful creates and replacements, not stored records; **Written** counts successful file appends. For example, two streams with five successfully delivered revisions each can show ten writes per destination but only two database records. An independent live callback record can coexist with a recovered stream. For Files, the largest `meta.capture.revision` per capture is the latest observation. Zero write failures does not guarantee complete streaming coverage when retention, resource limits, Stop, or the five-minute cutoff prevented later observations. See [Reference](Reference#streaming-observations-and-coverage).
+Streaming snapshots count under **Traffic → Proxy**, even with **Proxy History** unchecked:
+
+- **Database** keeps the latest successfully indexed revision per `meta.capture.id`. **Exported** counts successful creates and replacements, not stored records.
+- **Files** appends snapshots; **Written** counts successful appends. The largest `meta.capture.revision` for a capture is its latest observation.
+- Two streams with five delivered revisions each can therefore mean ten writes per destination but only two database records. Independent callback records can also coexist.
+
+Zero write failures does not prove complete coverage: retention, resource limits, Stop, or the five-minute deadline can prevent later observations. See [Streaming coverage](Reference#streaming-observations-and-coverage).
 
 ### Live HTTP Capture
 
-This separate Misc Stats group appears when traffic export is relevant to Files and/or Database. It describes callback capture, request/response pairing and preparation occupancy, not successful destination delivery or streaming polling.
+This group appears when traffic export is relevant to Files and/or Database. Request receipts describe HTTP pairing only; **Live Bytes** and **Preparation Queued / Active** cover shared live HTTP and WebSocket preparation. These are capture-resource measures, not successful delivery totals or streaming-polling counters.
 
 | Row | Meaning |
 | --- | ------- |
 | **Request Receipts / Limit** | Current payload-free request receipts against the shared **100,000-entry** limit for native Proxy and other live HTTP tools. A receipt lets a later response remain eligible in the same run, including after a request-only document was published. |
 | **Peak Request Receipts** | Highest simultaneous receipt count in this run. |
-| **Reclaimed Request Receipts** | Old receipts removed only when capacity was needed, after at least two minutes and completed request-only handling. Responses arriving after reclamation cannot be admitted through that callback pair. Reclamation is lost eligibility, not proof that a response subsequently arrived or that a destination write failed. |
+| **Reclaimed Request Receipts** | Old pairing records removed under capacity pressure, after at least two minutes and completed request-only handling. A later response cannot be captured through that pair. Reclamation is lost eligibility—not proof that a response later arrived or a database/file write failed. |
 | **Request Receipt Rejections** | New request admissions refused when the limit was full and no eligible receipt could be reclaimed. Rejection happens before request-body preparation; the exporter does not wait for capacity or hold traffic until a slot is available. |
-| **Live Bytes / Limit (est.)** | Estimated bytes reserved across pending callback payloads, queued/in-flight preparation and prepared traffic delivery, against the current adaptive live budget. This is not measured total heap use. Reservations include headroom for future body representations and may remain briefly while an older run's worker finishes releasing its own allocation. |
+| **Live Bytes / Limit (est.)** | Estimated reserved bytes for pending payloads, queued/active preparation, and prepared delivery. Includes room for later body representations, not total heap usage. A finishing worker from an older run can briefly retain its own reservation. |
 | **Preparation Queued / Active** | Captures waiting for body preparation/delivery admission and the currently active preparation task. One worker runs at a time for an active run; this is separate from the downstream Traffic Queue. |
 
-Retained receipts have no blanket age expiry. A healthy high-rate scan can continuously consume its receipts as responses arrive without entering a special rate-based mode. Under sustained missing-response traffic, occupancy pressure rather than requests per second determines reclamation or rejection. The receipt count and live-byte budget are separate controls; neither is a bound on the extension's total heap usage. Capture rejection and unexpected preparation failures are reported in the affected destination failure totals and aggregate [Log notices](Log-Panel#pressure-and-overflow-lines), not just the receipt-rejection counter.
+Receipts do not expire solely by age. As normal responses arrive, their pairing records are consumed. With many missing responses, **occupancy—not request rate—determines reclamation or rejection**.
+
+Receipt count and live-byte limits are separate controls; neither caps total heap usage. Capture rejection and unexpected preparation failures also appear in destination failure totals and aggregate [Log notices](Log-Panel#pressure-and-overflow-lines).
 
 Stop clears retained receipts while preserving the run's peak and pressure totals for review. A new run resets those totals. **Copy** output and Stop's `misc_stats` summary include the same group; periodic Exporter `stats_snapshot` documents do not include it. Request-only payloads awaiting response or timeout remain a separate **Pending Orphans** measure.
 
@@ -109,7 +128,9 @@ Pressure produces aggregate [Log notices](Log-Panel#pressure-and-overflow-lines)
 
 ### Database Session
 
-When a database destination is active, **Database Session** summarizes run-level delivery and recovery. Automatic authorization recovery appears in Overview's **Authorization Failures** row, separately from these session counters. **Count Basis** states that the live card, Database Counts table, **Copy** output, and Stop summaries use in-process session counters; Stop does not read database `_count` values back. **Permanent Drops** remains the authoritative total; **Permanent Drop Reasons** provides its stable reason breakdown as `reason=count` values:
+**Database Session** summarizes delivery and recovery. **Count Basis** confirms that Stats, **Copy**, and Stop summaries use session counters; Stop does not query database `_count`. Authorization Recovery appears separately under Overview's **Authorization Failures**.
+
+**Permanent Drops** is the total. **Permanent Drop Reasons** breaks it down as `reason=count`:
 
 | Reason key | Meaning |
 | ---------- | ------- |
@@ -119,7 +140,9 @@ When a database destination is active, **Database Session** summarizes run-level
 | `destination_unavailable` | The configured database destination was unavailable or disabled before retry ownership could continue. |
 | `other` | A permanent lifecycle path not covered by the stable categories above. |
 
-The same reason summary appears in **Copy** output and the Stop `misc_stats` JSON. File documents are never shortened by search fitting. **Body Truncations** counts prepared database operations whose large fields were prefix-fitted, while **Body Truncations by Index** identifies the affected logical indexes. Stable operation IDs prevent retries or repeated fitting of the same operation from inflating these totals. Different stream revisions are separate operations, even though they replace the same stored database document.
+The reason summary also appears in **Copy** and Stop's `misc_stats` JSON.
+
+**Body Truncations** counts database operations with prefix-shortened fields; **Body Truncations by Index** identifies their indexes. Retries and repeated fitting do not count the same operation twice. Different streaming revisions count separately, although they replace one stored document. Files are never shortened by search fitting.
 
 ### Database Capacity
 
@@ -127,9 +150,9 @@ When a search database destination is active, Misc Stats includes a **Database C
 
 | Row | Meaning |
 | --- | ------- |
-| **Bulk Byte Budget** | Adaptive bulk payload ceiling shared by all search destinations. During export this is the live value; after **Stop** it retains the last active value from that run instead of displaying the controller's reset default. OpenSearch, Amazon OpenSearch, and Elasticsearch each start near **1 MiB**. Hard pressure can reduce the budget toward **512 KiB**; healthy completed bulks let it grow toward **5 MiB**. |
-| **Snapshot Flush Cap** | How many snapshot bulk flushes may run in parallel - **1**, **2**, or **3** depending on shared AIMD health (drops under hard capacity pressure, restores when healthy). During export this is the live value; after **Stop** it retains the last active value from that run. |
-| **Snapshot Build-Ahead** | Shared estimated memory reservation across snapshot construction and delivery, against a **64 MiB / 1,024-unit** admission envelope. Includes startup/periodic snapshots, recovery replay, background Repeater preparation and streaming preparation. Direct batches retain reservations through delivery; streaming transfers accepted work to the separately bounded Traffic Queue/Spill. One oversized item can reserve the envelope alone, and reconciled estimates can temporarily exceed it. This is not a hard heap limit or a measurement of Burp-owned objects and all JVM allocations. |
+| **Bulk Byte Budget** | Current adaptive bulk ceiling. Each database destination starts near **1 MiB**, falls toward **512 KiB** under hard pressure, and can grow toward **5 MiB** after healthy bulks. After Stop, shows the last active value. |
+| **Snapshot Flush Cap** | Maximum parallel snapshot sends: **1**, **2**, or **3**. Drops under hard pressure and recovers with healthy delivery. After Stop, shows the last active value. |
+| **Snapshot Build-Ahead** | Estimated memory reserved while building and delivering startup/periodic, Repeater, and streaming snapshots. Admission uses **64 MiB / 1,024 units**; reconciled estimates can exceed this, so it is not a hard heap cap. Stream snapshots then enter Traffic Queue/Spill. |
 | **Cooldown Remaining** | Time left on the shared capacity cooldown before the next bulk send (`-` when idle). |
 | **Pressure Streak** | Consecutive capacity events since the last successful bulk; drives cooldown escalation **5s → 15s → 30s → 60s**. |
 | **Soft Outage Entries** | How many times soft outage was entered this run (false → true). Resets on **Start**. |
@@ -139,7 +162,7 @@ Capacity pressure includes HTTP `429`/`502`/`503`/`504`, timeout / failed-to-res
 
 ### Traffic Spill
 
-Live traffic only (mem queue → spill files → refill → bulk/file drain). Soft Outage does not call spill APIs; it causes spill by slowing drain. Snapshot indexes do **not** spill to disk.
+Spill holds **live traffic** that cannot fit the in-memory queue, then refills that queue for delivery. Soft Outage can cause spill by slowing delivery. Snapshot indexes do **not** spill to disk.
 
 | Row | Meaning |
 | --- | ------- |
@@ -148,9 +171,11 @@ Live traffic only (mem queue → spill files → refill → bulk/file drain). So
 | **Enqueued / Dequeued / Dropped** | Spill lifetime counters. Dropped includes documents rejected by spill admission and malformed spill records discarded during drain. |
 | **Drop Reasons** | Three session totals, in order: new document rejected / requeue rejected / expired prune. Rejection includes capacity, low-disk and storage failures; the Stop reason map provides the detailed keys. |
 
-When status is **Full**, new live traffic is rejected (preserve earliest). That is not drop-oldest-on-spill-reject. Detail complements Overview **Traffic Spill Status**.
+**Full** means new live traffic is rejected to preserve the earliest backlog; older spill records are not evicted to make room. See Overview's **Traffic Spill Status**.
 
-If a spill record cannot be parsed or recovered after a read/delete failure, its document is counted as dropped. Aggregate `[TrafficSpill]` error summaries identify `parse_failed` or `read_delete_failed`; Stop's reason map records `spill_parse_failed` or `spill_read_failed`. These discards are included in **Dropped**, but not in the three fixed admission/requeue/retention totals in **Drop Reasons**. Following valid records can continue draining. Check this total and [Log](Log-Panel#pressure-and-overflow-lines) as well as destination failures: a document discarded before delivery never reaches the file or database writer.
+Unreadable or malformed spill records count as **Dropped**, with `parse_failed` / `read_delete_failed` in Log and `spill_parse_failed` / `spill_read_failed` in Stop's reason map. They are not included in the three fixed **Drop Reasons** totals.
+
+Valid records after them can still drain. Check spill drops even when file/database failure counts are zero: discarded records never reach those writers. See [Pressure and overflow logs](Log-Panel#pressure-and-overflow-lines).
 
 ### Database Run Peaks
 
@@ -159,11 +184,11 @@ Peak depths/waits observed during the current export run (reset on **Start**):
 | Row | Meaning |
 | --- | ------- |
 | **Peak Traffic Queue** | Highest in-memory traffic queue depth. |
-| **Peak Traffic Spill** | Highest Traffic Spill file backlog (product label; older docs said Peak Spill). |
+| **Peak Traffic Spill** | Highest Traffic Spill file backlog. |
 | **Peak Retry Queue** | Highest retry-queue depth. |
 | **Peak Snapshot Chunk Target** | Highest snapshot chunk target. |
 | **Peak Snapshot Flush (ms)** | Longest completed single snapshot chunk flush wall time. This is not the cumulative flush time for an entire reporter backlog. |
-| **Peak Snapshot Build-Ahead** | Highest estimated snapshot reservation across construction and delivery this run. Reconciled estimates can exceed the admission envelope. Review alongside the live reservation and JVM heap chart, not as proof of a hard 64 MiB heap bound. A new run retains any charge still owned by finishing work from an older run until that work releases it. |
+| **Peak Snapshot Build-Ahead** | Highest estimated snapshot reservation this run. It can exceed the admission envelope; compare it with current reservations and JVM heap, not a hard 64 MiB limit. Finishing older-run work keeps its charge until released. |
 | **Peak Cooldown Wait (ms)** | Longest shared capacity cooldown wait. Histogram gaps often match this or flush-slot waits. |
 | **Peak Flush Slot Wait (ms)** | Longest wait for a snapshot flush slot. At ~120 s the watchdog warns, but the snapshot continues waiting for the transport timeout/retry outcome; **Stop** still cancels active run work. |
 
@@ -181,23 +206,66 @@ In-app Misc Stats tooltips cite Data Integrity guidance without clickable URLs. 
 | **Supplemental Rejected (non-form)** | [supplemental_rejected_non_form](Reference#supplemental_rejected_non_form) |
 | **Wire BODY Dropped (entries)** | [wire_dropped](Reference#wire_dropped), [body_params_truncated](Reference#body_params_truncated) |
 
-## Resource phases and memory
+## Traffic and memory
+
+Live HTTP and WebSocket payload preparation and delivery run in the background after capture. Capacity exhaustion rejects affected captures without waiting on Burp's traffic callbacks; check Log and failure/drop counters. HTTP streaming recovery has its own background observer and coverage limits. Video responses remain metadata-only in both destinations, separately from database **Body Truncations**.
+
+### Resource phases and memory
 
 | Phase | Typical behaviour |
 | ----- | ----------------- |
 | **Idle** (loaded, export stopped) | Stats dashboard refresh slows from approximately **3s** to **15s**. JVM memory can still fluctuate while export is stopped. |
 | **Active export, moderate load** | A few hundred MiB above baseline, dominated by Burp snapshot reads and configured queue depth. |
-| **Active export, heavy load** | Callback payload retention and preparation share the estimated live-byte budget; traffic/retry queues, a fixed 64 MiB / 1,024-permit snapshot build-ahead envelope, one heavy snapshot engine run, the bulk cap and in-flight limits bound their respective work. These controls are not a hard total-heap bound: source API calls, codecs and serialization can allocate temporary data, and streaming observations have separate pacing. |
+| **Active export, heavy load** | Live HTTP and WebSockets share preparation limits; snapshots use separate build-ahead admission. Queues, retries, spill and bulk limits bound different work, not total JVM memory. Source API reads and temporary encoding/serialization allocations can exceed those estimates. |
 | **After Stop** | Queues drain; connection pools close asynchronously. Committed JVM heap may remain elevated until the next GC cycle (OpenJDK behaviour). |
 | **After unload** | Pools, schedulers, and session credentials are released; state resets for repeat-unload safety. |
 
-**Reachable heap is not committed heap.** The JVM can retain committed heap after allocations fall, and may later decommit it; committed heap is not the same as live retained data. Misc Stats surfaces **Heap Used / Max** and off-heap buffer pools so process RSS (Task Manager, Activity Monitor, or `top`/`htop`/`ps`) can be reconciled without guessing. If Burp's RSS climbs while export is stopped, check Misc Stats first — those rows are quiet by design while idle.
+### Managed temporary storage
+
+- **Managed temp root:** Automatic, non-user-chosen exporter disk writes use one root named `{java.io.tmpdir}/burp-exporter`. Sensitive artifacts live below `instances/<instance-id>/projects/<project-id>/...`, not in shared flat spill directories.
+- **Instance ownership:** each extension instance locks its private storage tree. Files/directories must be owner-restricted and must not be symlinks. Startup removes only abandoned, unlocked trees; it does not traverse a live instance's tree as abandoned data.
+- **Spill path:** Current-run traffic overflow uses the active instance/project `spill` directory. Stop/unload discards it, and abandoned crash artifacts are discarded during a later safe startup; spill is never replayed into a new export run.
+- **Managed disk cap:** Traffic Spill shares a **768 MiB** allowance per Burp project across concurrent extension instances. It is not a separate allowance for each instance, and is independent of the volume free-space rule below.
+- **Low-disk rule:** every exporter file write must leave at least **1 GiB free** on the target volume. A write that would breach this reserve is refused, logged, and reported in the UI.
+- **Sink-specific low-disk behavior:** If disk/file sink is the only active sink, low disk stops export and the control status reads `Stopped due to low disk space`. If OpenSearch remains enabled, local disk writes stop while OpenSearch export can continue; status identifies that only local disk writes stopped.
+- **Current write surfaces covered by the guard:** traffic spill, transactional config export, JSON file creation, and exporter-managed temporary files. The Log panel has no save-to-file action.
+
+### In-process memory guards
+
+These guards help interpret the corresponding Misc Stats rows. Hover each row for control-specific detail.
+
+| Guard | Misc Stats signal |
+| ----- | ----------------- |
+| Bounded traffic queue + batched NDJSON bulk | Traffic queue size/bytes, queue drops |
+| Single cost-paced streaming observer, 256 candidates and five-minute deadlines | Streaming Recovery; longer waits and missed observations are possible under load |
+| Adaptive batch size + 5 MiB payload cap | Current batch size, throughput |
+| Byte-/headroom-bounded retry queues + 50,000-document per-index safety rail; no age-based expiry | Retry queue depth/bytes, drop reasons |
+| Per-project spill cap + 1 GiB free-space reserve | Spill queue docs/MiB and spill drop reasons |
+| Parameter-enumeration short-circuit | `docs_with_skipped_body_enumeration` in `stats_snapshot` |
+| Idle dashboard refresh throttling (export stopped) | Dashboard refresh slows; see [Resource phases](#resource-phases-and-memory) |
+| OpenSearch pool close on Stop/unload | Bulk in-flight returns to zero after Stop |
+| Off-thread snapshots and HTTP enqueue | No OpenSearch calls on Burp HTTP thread |
+| Snapshot pacing | EDT monitor lines in Log on tick budget miss |
+
+### Memory observability surfaces
+
+Misc Stats (**Overview**, **Database** / **Database Capacity**, **Traffic**, **Traffic Spill**, **Retry**, **Database Run Peaks**, JVM rollups) is the live surface. **Copy** exports File Counts + Database Counts + Misc Stats as plain text for bug reports. Dashboard is intentionally quiet when export is stopped.
+
+### Heap-vs-RSS reconciliation
+
+**Committed heap is not the same as live data.** The JVM may keep memory committed after allocations fall, then release it later. Compare **Heap Used / Max** and direct/mapped buffer pools with process RSS in Task Manager, Activity Monitor, or `top`/`htop`/`ps`.
+
+If Burp's RSS grows while export is stopped, inspect these measures before assuming an exporter leak. Stats intentionally refreshes less often while stopped.
 
 Misc Stats OpenSearch subgroups (Session, Traffic, Traffic Spill, Retry) help distinguish retained export work from a memory leak.
 
+Retry behaviour and Log signals: [Log Panel — Export retries and outage](Log-Panel#export-retries-and-outage).
+
 ## Stop reconciliation
 
-During graceful **Stop**, the exporter attempts one final `stats_snapshot` write when **Exporter → Stats** is selected and at least one Files or Database destination remains enabled, subject to the remaining Stop budget. It then validates selected Files artifacts and logs compact `[Stats] Session stop` JSON for `file_counts` (when Files is selected) and `misc_stats`. There is no Stop `search_counts` entry and no database `_refresh` / `_count` readback.
+Graceful **Stop** attempts one final `stats_snapshot` when **Exporter → Stats** is selected and a destination remains enabled, within the remaining shutdown budget. It then validates Files artifacts and logs `[Stats] Session stop` JSON for `file_counts` (Files only) and `misc_stats`.
+
+Stop does not emit `search_counts` or query database `_refresh` / `_count`.
 
 - **File completion** - `file_counts` carries the same Written, Failures, Retry Attempts, Baseline, Appended, Final Size, Integrity, Last Append, and Last Error values shown in File Counts / Copy.
 - **Database completion** - Database Counts and Copy retain session counters. Destination-side totals remain queryable through that product's APIs after Stop.
@@ -222,7 +290,7 @@ Oddities seen on Amazon Hosted, Amazon Serverless, and stressed search destinati
 | Purple / exporter series on charts | Exporter `stats_snapshot` traffic — expected when **Exporter** is selected, not proxy HTTP volume. |
 | Permanent Drops after a second **Stop** | The first Stop may already have drained and closed the run; the second summary can repeat prior totals rather than identify new drops. |
 
-Under Hosted/gateway collapse, flat histograms plus Soft Outage and Traffic Spill **Ready** / **In use** / **Full** are expected. A findings stall reflects cross-index fairness (snapshot sources do not use disk spill), rather than a missing findings overflow path. Additional instance capacity or OCUs can improve throughput; client backoff, queueing, and resume provide the resilience path on constrained destinations. File-only catch-up: [Config - File-only fallback](Config-Panel#file-only-fallback).
+Under sustained gateway pressure, quiet charts and growing spill can be expected. Findings can also wait behind other snapshot sources; they do not use disk spill. More instance capacity or Serverless capacity units (OCUs) can improve throughput. For a separate importable export, see [File-only fallback](Config-Panel#file-only-fallback).
 
 
 ## Export accounting and diff validation
@@ -241,18 +309,33 @@ Counters in StatsPanel, snapshot completion logs, and exporter `stats_snapshot` 
 
 **Re-export expectations:**
 
-- Ordinary prepared operations use their own client-generated UUID as Bulk action `_id`. Streaming recovery revisions share their capture UUID as `_id` and use increasing strict external versions. Both forms preserve their identity across retry, search fitting, spill, and Files NDJSON serialization.
+- Database IDs remain stable across retries and file re-import; each new export run creates new identities. See [Reference — Document identity](Reference#document-identity-dedupe-and-re-import) for the ID and streaming-version rules.
 - Equal or older owned streaming revisions are acknowledged as already present or superseded. They do not add an **Exported** write, exported-byte credit, or new failure. If such an acknowledgment resolves previously queued work, **Recovered Failures** can increase without another **Exported** write; the original failure count remains.
-- Re-sending NDJSON reuses its action IDs. Ordinary actions update their existing documents; guarded streaming actions replace only older versions and can return expected equal/older version conflicts. A later export run creates new identities, and append-mode Files output keeps the new pairs after earlier content.
+
 - Even on a fresh destination index, stream replacements can make session **Exported** exceed `_count`. On reused indexes, earlier runs, manual imports, and other writers also affect logical totals. File snapshots and database records need not have matching counts.
 
-**Delivery review:** **Exported** and failure/recovery counters show delivery work; `_count` and a spot `_search` show stored records. For streaming recovery, check the capture ID, latest revision, and response content rather than expecting `_count` to equal the number of writes. Counters reset on each Start (`resetForRun`). Exporter `stats_snapshot` uses `indexes.<key>.exported` and `count` (same successful-write value).
+**To validate delivery**, use Stats for successful writes and failures/recovery, then `_count` and a sample `_search` for stored data. For streams, inspect the capture ID, latest revision, and response content rather than expecting writes to equal stored records.
+
+Counters reset on Start. In `stats_snapshot`, `indexes.<key>.exported` and `count` carry the same successful-write value.
 
 
 ## Exporter stats_snapshot in OpenSearch
-When **Exporter** is selected, periodic `stats_snapshot` documents land in `INDEX_BASE_NAME-exporter`. Exporter `stats_snapshot` documents also carry spill depth, snapshot flush executor pressure, live bulk shape, run peaks, and sitemap filter summaries for post-run analysis.
+With **Exporter** selected, periodic `stats_snapshot` documents go to `INDEX_BASE_NAME-exporter`. They include JVM usage, queues/spill, bulk activity, run peaks, and Sitemap filter totals for post-run analysis.
 
-- **stats_snapshot `event.data` layout (nested):** **`jvm`** - heap/non-heap/thread/GC fields. **`export`** - `running`, `batch_size` (shared `BatchSizeController` only; proxy history uses separate chunk sizing), `throughput_docs_per_sec_60`, optional `start_to_first_traffic_ms`, optional `bulk_target_batch_last`, optional `bulk_attempted_docs_last`. **`indexes`** - per key (`traffic`, `exporter`, `settings`, `sitemap`, `findings`) - `{ count, bytes, failures (optional) }`. **`traffic`** - `queue_size`, `queue_bytes_estimate`, `active_drain_batches`, `queue_drops`, `spill` (including abandoned `startup_discarded_count` / `startup_discarded_bytes`), optional `tool_source_fallback_hits`, optional `last_live_bulk_duration_ms` (most recent live-drain bulk only; not proxy-history snapshot wall time), optional **`attribution`** (`opensearch` / `file` with sparse `source` and `tool_type`; `source_failures` / `tool_type_failures` only when traffic failures &gt; 0; `file` omitted when file export off). **`stats`** - non-zero counters only, including sparse `permanent_drop_reason_counts` when permanent drops occur and sparse `repeater_live_metadata_sources`. **`proxy_history_last_run`** - after backlog snapshot (`attempted`, `success`, `duration_ms`, `docs_per_sec`, `final_chunk_target`, optional `chunks`, `avg_chunk_docs`, `avg_chunk_bytes`, optional `build_wall_ms`, `build_cpu_ms`, `flush_ms`, `build_workers`). **`event.summary`** - `stats_snapshot`. Sparse maps omit zero counters; file attribution is omitted when file export is off.
+### Snapshot layout
+
+Except for `event.summary`, these groups are under `event.data`. Sparse maps omit zero counters; file attribution is omitted when file export is off.
+
+| Group | Contents |
+| ----- | -------- |
+| `jvm` | Heap, non-heap, thread and GC fields. |
+| `export` | `running`, `batch_size` (shared batch size; Proxy History uses separate chunk sizing), `throughput_docs_per_sec_60`, optional `start_to_first_traffic_ms`, `bulk_target_batch_last`, and `bulk_attempted_docs_last`. |
+| `indexes` | Per-index `count`, `bytes`, and optional `failures` for `traffic`, `exporter`, `settings`, `sitemap`, and `findings`. |
+| `traffic` | `queue_size`, `queue_bytes_estimate`, `active_drain_batches`, `queue_drops`, `spill` (including abandoned `startup_discarded_count` / `startup_discarded_bytes`), optional `tool_source_fallback_hits`, and optional `last_live_bulk_duration_ms` (live drain only, not Proxy History snapshot time). |
+| `traffic.attribution` | Sparse `opensearch` / `file` maps with `source` and `tool_type`; `source_failures` / `tool_type_failures` appear when traffic failures are nonzero. |
+| `stats` | Nonzero counters, including sparse `permanent_drop_reason_counts` and `repeater_live_metadata_sources`. |
+| `proxy_history_last_run` | After a backlog snapshot: `attempted`, `success`, `duration_ms`, `docs_per_sec`, `final_chunk_target`, optional `chunks`, `avg_chunk_docs`, `avg_chunk_bytes`, `build_wall_ms`, `build_cpu_ms`, `flush_ms`, and `build_workers`. |
+| `event.summary` | `stats_snapshot`; this field sits outside `event.data`. |
 
 ### `stats_snapshot` field paths and example queries
 
@@ -264,8 +347,8 @@ Filter to stats documents with:
 
 | Field path | Notes |
 | ---------- | ----- |
-| `event.data.indexes.traffic.count` | Traffic docs indexed |
-| `event.data.indexes.traffic.bytes` | Traffic bytes indexed |
+| `event.data.indexes.traffic.count` | Successful traffic writes, including replacements |
+| `event.data.indexes.traffic.bytes` | Bytes credited to successful traffic writes |
 | `event.data.indexes.traffic.failures` | Traffic push failures |
 | `event.data.indexes.*.bytes` | Per-index bytes; sum in viz for session total |
 | `event.data.indexes.*.body_truncations` | Sparse per-index search-fitting total; omitted when zero |
@@ -305,42 +388,3 @@ Filter to stats documents with:
 **Proxy history backlog (when present):** `event.data.proxy_history_last_run.attempted`, `event.data.proxy_history_last_run.duration_ms`.
 
 **Log events** (separate from stats): `event.type: log`. Stats snapshots use `event.type: stats_snapshot` only.
-
-
-
-## Traffic and memory
-- **Behaviour:** Ordinary live Proxy inputs are captured on native Proxy callbacks; other live HTTP tools use general HTTP callbacks, without History lookup or Notes mutation. Their body representations and queue/spill admission run on a bounded preparation worker. Independent streaming observations are built on a single cost-paced background History worker. Both paths use the bounded traffic queue; database sends run off the callback thread (see [Contributor Guide - Traffic export path](Contributor-Guide#traffic-export-path)). The traffic path drains the queue into time- and byte-bounded NDJSON batches for the standard Bulk API (not the Streaming Bulk API). Each bulk body is materialized before signing and sending; this is batch chunking, not HTTP chunked transfer, and it avoids assembling a full `BulkRequest` object. Batching, time-based flush, and a 5 MiB cap per bulk request bound delivery work separately from stream observation limits. Video responses are always metadata-only in both destinations; that policy is separate from database Body Truncations.
-- **Managed temp root:** Automatic, non-user-chosen exporter disk writes use one root named `{java.io.tmpdir}/burp-exporter`. Sensitive artifacts live below `instances/<instance-id>/projects/<project-id>/...`, not in shared flat spill directories.
-- **Instance ownership:** Every loaded extension instance holds an operating-system lock on its instance tree. Directories and files must be real, non-symlink, owned by the running principal, and restricted to that owner. Startup cleans only abandoned unlocked instance trees; a live instance's tree is never traversed as abandoned data.
-- **Spill path:** Current-run traffic overflow uses the active instance/project `spill` directory. Stop/unload discards it, and abandoned crash artifacts are discarded during a later safe startup; spill is never replayed into a new export run.
-- **Managed disk cap:** Exporter-managed usage is capped **per Burp project across concurrent extension instances**: **768 MiB** for Traffic Spill. Cross-process quota reservations prevent two Burp instances from each consuming the full project allowance. This cap is separate from the destination volume free-space check described below.
-- **Low-disk rule:** Before any exporter file write, preserve a **1 GiB free-space reserve** on the target volume. When the write would breach that reserve, refuse the write, log an error, and update the UI status instead of continuing to consume disk until the volume is nearly full.
-- **Sink-specific low-disk behavior:** If disk/file sink is the only active sink, low disk stops export and the control status reads `Stopped due to low disk space`. If OpenSearch remains enabled, local disk writes stop while OpenSearch export can continue; status identifies that only local disk writes stopped.
-- **Current write surfaces covered by the guard:** traffic spill, transactional config export, JSON file creation, and exporter-managed temporary files. The Log panel has no save-to-file action. New file-writing paths use the same guard so low-disk behavior remains consistent.
-
-### In-process memory guards
-
-Canonical list for contributors; users use Misc Stats rows (hover for detail). Implementation detail: [Contributor Guide](Contributor-Guide).
-
-| Guard | Misc Stats signal |
-| ----- | ----------------- |
-| Bounded traffic queue + batched NDJSON bulk | Traffic queue size/bytes, queue drops |
-| Single cost-paced streaming observer, 256 candidates and five-minute deadlines | Streaming Recovery; longer waits and missed observations are possible under load |
-| Adaptive batch size + 5 MiB payload cap | Current batch size, throughput |
-| Byte-/headroom-bounded retry queues + 50,000-document per-index safety rail; no age-based expiry | Retry queue depth/bytes, drop reasons |
-| Per-project spill cap + 1 GiB free-space reserve | Spill queue docs/MiB and spill drop reasons |
-| Parameter-enumeration short-circuit | `docs_with_skipped_body_enumeration` in `stats_snapshot` |
-| Idle dashboard refresh throttling (export stopped) | Dashboard refresh slows; see [Resource phases](#resource-phases-and-memory) |
-| OpenSearch pool close on Stop/unload | Bulk in-flight returns to zero after Stop |
-| Off-thread snapshots and HTTP enqueue | No OpenSearch calls on Burp HTTP thread |
-| Snapshot pacing (`SnapshotPacing`) | EDT monitor lines in Log on tick budget miss |
-
-### Memory observability surfaces
-
-Misc Stats (**Overview**, **Database** / **Database Capacity**, **Traffic**, **Traffic Spill**, **Retry**, **Database Run Peaks**, JVM rollups) is the live surface. **Copy** exports File Counts + Database Counts + Misc Stats as plain text for bug reports. Dashboard is intentionally quiet when export is stopped.
-
-### Heap-vs-RSS reconciliation
-
-Committed JVM heap rarely returns to the OS after allocation — compare Misc Stats **Heap Used / Max** and direct/mapped buffer pools to Burp RSS in Task Manager, Activity Monitor, or `top`/`htop`/`ps`. Connection pools close on Stop/unload and rebuild lazily on next Start. The exporter does not call `System.gc()`.
-
-Retry behaviour and Log signals: [Log Panel — Export retries and outage](Log-Panel#export-retries-and-outage).
