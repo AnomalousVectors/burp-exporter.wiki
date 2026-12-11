@@ -158,7 +158,7 @@ Choose **Burp Suite's**, **Custom**, or **All** scope in the second card. Custom
 
 ## Index Fields
 
-**Index Base Name** plus per-index field trees (Settings, Sitemap, Findings, Traffic, Exporter). Hover the base-name field and every section/leaf for suffixes, date variables, tri-state groups, and field paths. Resolved names are fixed for the run from **Start** until **Stop**. Default is `tool-burp` (blank also falls back to `tool-burp`), so traffic lands in `tool-burp-traffic`; examples below use `INDEX_BASE_NAME` as the placeholder for the run's resolved base.
+**Index Base Name** plus per-index field trees (Settings, Sitemap, Findings, Traffic, Exporter). Hover the base-name field and every section/leaf for suffixes, date variables, tri-state groups, and field paths. Resolved names are fixed for the run from **Start** until **Stop** finishes. Default is `tool-burp` (blank also falls back to `tool-burp`), so traffic lands in `tool-burp-traffic`; examples below use `INDEX_BASE_NAME` as the placeholder for the run's resolved base.
 
 ### Body Content-Encoding decompression
 
@@ -205,6 +205,8 @@ No cluster yet? [OpenSearch wiki — Home](https://github.com/AnomalousVectors/o
 
 Available destinations are **Files**, **Database** (**Amazon OpenSearch**, **Elasticsearch**, or **OpenSearch**, in that UI order), or both. One database destination is active at a time. Path, format, disk-limit, auth, and TLS labels provide additional detail on hover.
 
+Destination settings and **Index Base Name** stay fixed from **Start** until **Stop** finishes. Their controls, **Import Config**, and **Test Connection** are grayed out during that time. Stop before changing destinations, file output, credentials, or TLS settings. Sources, scope, and exported fields remain editable.
+
 **Test Connection** checks the selected database URL, credentials and TLS settings. Changing those settings replaces an earlier result with a retest prompt; unrelated source/file changes and Start preserve it. Amazon OpenSearch may request a Deployment type when the endpoint cannot be auto-detected. A successful test confirms connectivity and authentication, not completed export delivery.
 
 **Files** — On-disk export under a chosen root. **Start** preflights the path. Format choice, append behaviour, and re-import rules: [Formats](#formats).
@@ -238,7 +240,7 @@ Wait until:
 
 On large remote runs this is often **much longer than five minutes**. A short quiet stretch - or Failures ahead of Recovered for a few minutes - commonly reflects the backlog and retry drain catching up.
 
-Auth failures (`401`/`403`) are different: repeated failures pause Database in **Authorization Recovery** and retain queued work while automatic probes look for valid credentials. This can clear when a credential source refreshes; otherwise, restore the affected credentials ([Credential lifetime](#credential-lifetime-and-mid-run-auth-failures)). Capacity detail: [Stats - Overview](Stats-Panel#overview), [Stats - Database Capacity](Stats-Panel#database-capacity), [Stats - Traffic Spill](Stats-Panel#traffic-spill), [Log - Run health](Log-Panel#run-health), [Amazon OpenSearch signals](Log-Panel#amazon-opensearch-signals).
+Auth failures (`401`/`403`) are different: repeated failures pause Database in **Authorization Recovery** and retain queued work while automatic probes look for valid credentials. This can clear when a credential source refreshes. To replace manually entered credentials, **Stop**, update them, and **Start** again ([Credential lifetime](#credential-lifetime-and-mid-run-auth-failures)). Capacity detail: [Stats - Overview](Stats-Panel#overview), [Stats - Database Capacity](Stats-Panel#database-capacity), [Stats - Traffic Spill](Stats-Panel#traffic-spill), [Log - Run health](Log-Panel#run-health), [Amazon OpenSearch signals](Log-Panel#amazon-opensearch-signals).
 
 #### File-only fallback
 
@@ -259,7 +261,7 @@ Each selected index has one append-only file; files do not rotate. Export files 
 
 During export, the output directory is locked and each file's identity and expected size are checked. External deletion, replacement, truncation, or growth stops Files rather than risking an inconsistent artifact. Database can continue when enabled. **Stop before archiving or handing files to another process.**
 
-**File limits:** the combined cap is in **GiB** and accepts decimals representing at least one byte. The volume-used threshold is a whole percentage from **1 to 100**. Invalid live edits show inline feedback and keep the last valid limit active. Reaching a file limit stops Files; Database can continue when enabled.
+**File limits:** the combined cap is in **GiB** and accepts decimals representing at least one byte. The volume-used threshold is a whole percentage from **1 to 100**. Invalid edits show inline feedback and keep the last valid limit. Limits cannot be changed during a run. Reaching a file limit stops Files; Database can continue when enabled.
 
 ### Manual Bulk API upload
 
@@ -356,10 +358,11 @@ The database clients own their transports, connection pools, destination authent
 
 ### Credential lifetime and mid-run auth failures
 
-- **IAM SigV4 — Profile** reuses the SDK credential provider during a run while profile files/settings remain unchanged. The SDK refreshes temporary credentials when the profile supports it. SSO, assume-role, and `credential_process` profiles can therefore renew without a pasted token, provided their underlying authentication succeeds. Profile changes or a new run replace the provider.
+- **IAM SigV4 — Profile** reuses the SDK credential provider during a run while profile files/settings remain unchanged. The SDK refreshes temporary credentials when the profile supports it. SSO, assume-role, and `credential_process` profiles can therefore renew without a pasted token, provided their underlying authentication succeeds. Profile-file changes can refresh credentials during the run; selecting a different profile requires **Stop** and **Start**.
 - **IAM SigV4 - Static** with a session token does **not** renew. Profile, or Static keys with Session Token blank, are better suited to multi-day or unattended Amazon runs.
 - **Bearer tokens** (OpenSearch / Elasticsearch) can expire during a run. API keys, when available, or Basic authentication generally suit longer runs.
 - Renewal depends on the SDK profile. Pasted Static credentials and Bearer tokens are not automatically refreshed.
+- To replace a client certificate/key, **Stop** export, update the files, then **Start** again—even when their paths are unchanged.
 - When a Static session token or Bearer token field is non-empty, the Config UI shows an inline elevated-risk warning; Test Connection / Start emit a non-blocking WARN (export is not aborted).
 - Expired credentials can cause failed pushes and a growing backlog. If the live traffic queue fills, protected spill files can hold overflow; this mechanism is not specific to authentication failures.
 - API key TTL and certificate expiry are not specially warned. Credentials that outlast the expected run reduce the chance of an authorization pause.
@@ -385,11 +388,13 @@ For Elasticsearch Test Connection, these trust modes apply across Basic, API key
 
 ## Config Control
 
-Bottom card: **Import** / **Export** configuration, **Start** / **Stop**, status text, and the run indicator. Hover **Start** and **Stop** for graceful shutdown, force-stop on a second click, spill behaviour, and mid-run destination disable.
+Bottom card: **Import** / **Export** configuration, **Start** / **Stop**, status text, and the run indicator. Hover **Start** and **Stop** for graceful shutdown, force-stop on a second click, and spill behaviour.
 
 ### Changes during a run
 
 Source, scope and field selections can change without stopping the export or restarting its startup backlogs. Config keeps its scroll position and confirms **Configuration changes applied** in the running status and Log. Deselecting a traffic source also clears its unsent queued/spilled traffic. A later Start runs the selected startup snapshots again; it is not a continuation of the previous run.
+
+Destination settings and Index Base Name require a completed **Stop** before editing; see [Destinations](#destinations).
 
 The Exporter Stats interval accepts positive whole seconds. Invalid live numeric edits retain their last valid values; Start rejects invalid selected controls, and Export Config requires all numeric entries to be valid.
 
@@ -448,7 +453,7 @@ Import applies recognized settings and lists skipped items when any of these app
 
 **Export Config** — Saves non-secret settings to JSON in the background. Replacing an existing file requires confirmation; an interrupted preparation leaves the previous file intact.
 
-**Import Config** — Applies non-secret settings from a JSON file and lists skipped unknown keys in the status bar and Log panel.
+**Import Config** — Available while stopped. Applies non-secret settings from a JSON file and lists skipped unknown keys in the status bar and Log panel.
 
 **Configuration lifetime** — Stop keeps Config choices for another Start in the same loaded session. Reloading the extension or restarting Burp restores defaults. Use **Export Config** to preserve non-secret choices; secrets and imported certificate/key bytes are never included.
 
