@@ -351,6 +351,7 @@ OpenSearch, Amazon OpenSearch, and Elasticsearch each show only the credential f
 - Sensitive fields (password, API key, bearer token, client-key passphrase) include an inline eye toggle and stay session-only.
 - Credential values are opaque: leading/trailing whitespace and punctuation are preserved exactly rather than normalized. Empty required values still mean "not configured."
 - Pinned server certificates and client certificate/private-key files are limited to **10 MiB per file**. Imported bytes stay in session memory; temporary parsing files are removed.
+- **Certificate authentication:** Cert Path accepts a single client certificate or a PEM chain, with the client certificate first followed by its intermediates. Key Path must contain the matching private key.
 - Pin imports run in the background. The latest selection wins within each destination; a failed import keeps the previously accepted pin. Pending results cannot apply after unload or configuration replacement. Importing a pin does not change authentication or TLS mode.
 - Default Amazon auth is **IAM SigV4 — Profile** (dropdown order: Profile, Static, Basic, None).
 
@@ -392,7 +393,7 @@ Bottom card: **Import** / **Export** configuration, **Start** / **Stop**, status
 
 ### Changes during a run
 
-Source, scope and field selections can change without stopping the export or restarting its startup backlogs. Config keeps its scroll position and confirms **Configuration changes applied** in the running status and Log. Deselecting a traffic source also clears its unsent queued/spilled traffic. A later Start runs the selected startup snapshots again; it is not a continuation of the previous run.
+Source, scope and field selections can change without stopping the export or restarting its startup backlogs. Config keeps its scroll position and confirms **Configuration changes applied** in the running status and Log. Deselecting a traffic source clears its unsent queued/spilled traffic and pending Database retries; reselecting it does not restore those records. A later Start runs the selected startup snapshots again; it is not a continuation of the previous run.
 
 Destination settings and Index Base Name require a completed **Stop** before editing; see [Destinations](#destinations).
 
@@ -423,6 +424,7 @@ Import stops and the Config status shows an error when any of these apply:
 | Flat sink keys at wrong nesting level | `sinks.filesEnabled`, `sinks.fileLimits.*`, `sinks.openSearchTlsMode` at the wrong level |
 | Wrong JSON types                      | `sinks.files` as a string                                                                |
 | Invalid database authentication or TLS mode | Unknown or wrongly typed `auth.type` / `tlsMode` for any of the three destinations |
+| Invalid pinned certificate | Malformed Base64 or invalid X.509 certificate data in a destination's `pinnedTlsCertificate` configuration |
 | Invalid numeric setting | Sub-byte/non-positive file cap, fractional or out-of-range disk percentage, or non-positive/fractional Stats interval |
 | Incompatible auth field mix           | `Basic` with `apiKeyId`, `None` with `certPath`, etc.                                    |
 
@@ -461,7 +463,7 @@ Import applies recognized settings and lists skipped items when any of these app
 
 For an existing index, Start checks shard, replica-allocation, and refresh settings plus required mapping fields. Extra dynamic fields are allowed. A confirmed mismatch prevents **Database** from starting without modifying or deleting the index. Correct the settings or recreate the index before retrying.
 
-If Files initialized successfully, it can continue alone; otherwise, Start returns to **Stopped**. If an otherwise authorized database account receives HTTP 401/403 specifically on `_settings`, Log warns and Start continues without the optional settings/mapping compatibility check.
+If Files initialized successfully, it can continue alone; otherwise, Start returns to **Stopped**. HTTP 401/403 on an existing index's settings or mapping read leaves that check unverified and produces a warning. A denied settings read still proceeds to the mapping check.
 
 **Stop** — First click closes new live capture and starts a **graceful stop**, with up to about **20 seconds** for accepted work and retries, final stats, file validation and cleanup. A drained run can stop sooner. Status shows progress; unfinished retry work becomes **Permanent Drops** in the Stop summary. Pending work is discarded rather than carried into a later Start. Stats/Copy retain session counters; Stop does not read database totals back.
 

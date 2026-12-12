@@ -8,6 +8,8 @@ The Burp **Extensions → Output** console stays quiet for routine export work; 
 
 Filter by **level** (including **TRACE**) or **search** text. The toolbar provides **Copy**, **Pause autoscroll**, and **Clear**. Right-click to copy selected text, the current line, or all retained entries.
 
+In narrow windows, toolbar groups wrap onto additional rows so all controls remain accessible.
+
 There is no save-to-file command; use **Copy all** to preserve retained entries outside Burp.
 
 The panel retains at most **5,000 events**. Consecutive identical events, including multiline events, compact into one entry with a repeat count. **Clear** removes the panel history, including pending display updates, without erasing exported logs.
@@ -41,8 +43,8 @@ Log and [Stats Panel](Stats-Panel) together show whether a run is caught up:
 | Signal | Where | Meaning |
 | ------ | ----- | ------- |
 | Backlog complete | `[StartupExport]` / `[SnapshotExport]` completion lines | Capture/enqueue finished for that source — not proof every document reached the database |
-| Push failures | Stats **Failures** vs **Recovered Failures** | **Failures** counts failed database pushes and does not decrease on later success; **Recovered Failures** tracks retry-drain successes |
-| Retry activity | Minimum level **DEBUG** | **DEBUG** per retry drain push; **INFO** when a retry fails or recovers |
+| Push failures | Stats **Failures** vs **Recovered Failures** | **Failures** counts documents on their first failed database push; **Recovered Failures** counts later retry acknowledgments, which can resolve work without another write |
+| Retry activity | Minimum level **INFO** | **INFO** when a retry drain push starts or recovers; **WARN** when it fails |
 
 **Remote / non-local Database destinations:** **WARN** and **ERROR** provide the clearest view of capacity pressure, soft outage, and shared cooldown. Runtime interpretation: [Config - Monitoring remote database exports](Config-Panel#monitoring-remote-database-exports). Line catalog: [Amazon OpenSearch signals](#amazon-opensearch-signals).
 

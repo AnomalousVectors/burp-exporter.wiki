@@ -21,6 +21,8 @@ The heap chart covers the entire Burp JVM, so nonzero memory use while export is
 
 All chart styles scale the Y axis to the highest value in the visible window, keeping earlier peaks in view after traffic slows. Tick spacing favors readable 5-based increments where practical, while keeping small rates legible.
 
+Charts, legends and metric text follow Burp's appearance changes without clearing chart history.
+
 ## File Counts and Database Counts
 
 | Card | When visible | What it shows |
@@ -41,9 +43,9 @@ File Counts follows local artifact delivery: **Index**, **Written**, **Failures*
 **Failures and recovery:** use index totals as the authoritative counts.
 
 - **Failures** counts documents on their first failed database push. Later success does not subtract from it, and retry attempts do not inflate it.
-- **Recovered Failures** counts subsequent success through the retry queue.
+- **Recovered Failures** counts failed operations subsequently acknowledged through the retry queue. An already-applied or superseded streaming revision can resolve a failure without adding another **Exported** write.
 - **Outstanding** is roughly `Failures - Recovered Failures - Permanent Drops - Retry Drops`.
-- **Retry Attempts** in Misc Stats counts retry sends. Log uses DEBUG for each send and INFO for a failed or recovered retry; recovery lines can include `evidence=bulk_item_success`.
+- **Retry Attempts** in Misc Stats counts retry sends. Log uses **INFO** for retry starts and recovery, and **WARN** for failed retries.
 
 Traffic subrows show attributed failures/recoveries when available. A dash under Recovered Failures means recovery was only attributable to the index, or was ambiguous while session totals already balanced. Hover column headers for details.
 
@@ -288,7 +290,7 @@ Oddities seen on Amazon Hosted, Amazon Serverless, and stressed search destinati
 | **Failures** == **Recovered Failures** after a noisy run | Drain recovered; outstanding is zero even if both counters are large. |
 | Traffic sub-rows show `-` on Recovered | Recoveries were index-level / ambiguous while session totals already balance. |
 | Purple / exporter series on charts | Exporter `stats_snapshot` traffic — expected when **Exporter** is selected, not proxy HTTP volume. |
-| Permanent Drops after a second **Stop** | The first Stop may already have drained and closed the run; the second summary can repeat prior totals rather than identify new drops. |
+| Permanent Drops after a second **Stop** | A second click force-aborts remaining shutdown work. Undelivered retries are discarded and counted as Permanent Drops. |
 
 Under sustained gateway pressure, quiet charts and growing spill can be expected. Findings can also wait behind other snapshot sources; they do not use disk spill. More instance capacity or Serverless capacity units (OCUs) can improve throughput. For a separate importable export, see [File-only fallback](Config-Panel#file-only-fallback).
 
